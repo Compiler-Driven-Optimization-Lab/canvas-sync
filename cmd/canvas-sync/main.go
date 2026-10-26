@@ -13,6 +13,7 @@ import (
 
 	"cdol-infra-canvas/internal/canvas"
 	"cdol-infra-canvas/internal/course"
+	"cdol-infra-canvas/internal/dupes"
 	"cdol-infra-canvas/internal/syncer"
 )
 
@@ -25,10 +26,12 @@ commands:
   status   show how local files differ from Canvas
   pull     write Canvas changes into local files
   push     upload local changes to Canvas
+  dupes    report Canvas objects that share a title, and which copy to keep
 
 flags (before paths):
   -n, -dry-run  show what would happen without changing anything
   -f, -force    overwrite on conflicts and adopt same-titled Canvas content
+  -prune        (push) delete Canvas objects whose files were deleted
   -C dir        course repository root containing .course.yml (default ".")
 
 environment:
@@ -53,19 +56,22 @@ func run(ctx context.Context, args []string) error {
 	if cmd == "init" {
 		return runInit(ctx, args, os.Stdout)
 	}
-	if cmd != "status" && cmd != "pull" && cmd != "push" {
+	if cmd != "status" && cmd != "pull" && cmd != "push" && cmd != "dupes" {
 		return fmt.Errorf("unknown command %q (try canvas-sync help)", cmd)
 	}
 
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
-	var dryRun, force bool
+	var dryRun, force, prune bool
 	var root string
 	fs.BoolVar(&dryRun, "dry-run", false, "")
 	fs.BoolVar(&dryRun, "n", false, "")
 	fs.BoolVar(&force, "force", false, "")
 	fs.BoolVar(&force, "f", false, "")
 	fs.StringVar(&root, "C", ".", "")
+	if cmd == "push" {
+		fs.BoolVar(&prune, "prune", false, "")
+	}
 	if err := fs.Parse(args); err != nil {
 		return err
 	}
@@ -74,7 +80,11 @@ func run(ctx context.Context, args []string) error {
 	if err != nil {
 		return err
 	}
-	kinds, err := cfg.Kinds()
+	targets, err := cfg.Targets()
+	if err != nil {
+		return err
+	}
+	renderer, err := cfg.Renderer(root)
 	if err != nil {
 		return err
 	}
@@ -87,11 +97,12 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 
-	s, err := syncer.New(canvas.New(cfg.Canvas.BaseURL, token), cfg.Canvas.CourseID, root, os.Stdout)
+	client := canvas.New(cfg.Canvas.BaseURL, token)
+	s, err := syncer.New(client, cfg.Canvas.CourseID, root, targets, os.Stdout)
 	if err != nil {
 		return err
 	}
-	s.Kinds, s.DryRun, s.Force = kinds, dryRun, force
+	s.Render, s.DryRun, s.Force, s.Prune = renderer, dryRun, force, prune
 
 	switch cmd {
 	case "status":
@@ -108,6 +119,8 @@ func run(ctx context.Context, args []string) error {
 		return nil
 	case "pull":
 		return s.Pull(ctx, paths)
+	case "dupes":
+		return dupes.Report(ctx, client, cfg.Canvas.CourseID, root, targets, s.Tracked, os.Stdout)
 	default:
 		return s.Push(ctx, paths)
 	}

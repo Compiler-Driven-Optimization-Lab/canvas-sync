@@ -1,12 +1,17 @@
 package resource
 
 import (
+	"context"
 	"encoding/json"
 	"fmt"
+	"math"
+	"net/url"
 	"slices"
 	"strconv"
 	"strings"
-	"unicode"
+
+	"cdol-infra-canvas/internal/canvas"
+	"cdol-infra-canvas/internal/kind"
 )
 
 type FieldType int
@@ -25,30 +30,42 @@ type Field struct {
 	Type FieldType
 }
 
-// Kind describes one type of Canvas content. Pages and assignments differ
-// only in field names, so each is described as data rather than code; adding
-// another type (announcements, discussions) is a matter of adding a Kind.
-// Dir and Defaults may be overridden per course by .course.yml.
+// Kind is a type of Canvas content whose local form is an HTML file with a
+// metadata header. These types differ only in field names, so each is
+// described as data rather than code. Dir and Defaults may be overridden per
+// course by .course.yml.
 type Kind struct {
+	Key        string  // name in .course.yml, e.g. "pages"
 	Name       string  // singular name used in messages
-	Collection string  // API collection segment, e.g. "pages"
-	Dir        string  // local directory, relative to the course root
-	Wrapper    string  // key that wraps request bodies, e.g. "wiki_page"
+	Collection string  // API collection under /api/v1/courses/:id
+	Dir        string  // default local directory
+	ModuleType string  // module item type that links to this kind
+	Wrapper    string  // key wrapping request bodies; empty sends fields at the top level
 	IDField    string  // API field holding the stable numeric ID
 	BodyField  string  // API field holding the HTML body
 	SlugField  string  // API field used as the filename; empty derives it from the title
 	Fields     []Field // header fields; the first must be the title
 	Defaults   []KV    // header values used when a file omits the key
+
+	// VersionField changes on every edit in Canvas. When empty, the synced
+	// fields themselves are hashed, for types that report no update time.
+	VersionField string
+
+	// Include, when set, limits listings to the objects it accepts.
+	Include func(obj map[string]any) bool
 }
 
 var Page = Kind{
-	Name:       "page",
-	Collection: "pages",
-	Dir:        "pages",
-	Wrapper:    "wiki_page",
-	IDField:    "page_id",
-	BodyField:  "body",
-	SlugField:  "url",
+	Key:          "pages",
+	Name:         "page",
+	Collection:   "pages",
+	Dir:          "pages",
+	ModuleType:   "Page",
+	Wrapper:      "wiki_page",
+	IDField:      "page_id",
+	BodyField:    "body",
+	SlugField:    "url",
+	VersionField: "updated_at",
 	Fields: []Field{
 		{"title", "title", String},
 		{"published", "published", Bool},
@@ -57,13 +74,18 @@ var Page = Kind{
 	},
 }
 
+// Assignment excludes quizzes and graded discussions, which have their own
+// kinds; editing their assignment description would edit the wrong object.
 var Assignment = Kind{
-	Name:       "assignment",
-	Collection: "assignments",
-	Dir:        "assignments",
-	Wrapper:    "assignment",
-	IDField:    "id",
-	BodyField:  "description",
+	Key:          "assignments",
+	Name:         "assignment",
+	Collection:   "assignments",
+	Dir:          "assignments",
+	ModuleType:   "Assignment",
+	Wrapper:      "assignment",
+	IDField:      "id",
+	BodyField:    "description",
+	VersionField: "updated_at",
 	Fields: []Field{
 		{"title", "name", String},
 		{"published", "published", Bool},
@@ -74,9 +96,141 @@ var Assignment = Kind{
 		{"unlock_at", "unlock_at", String},
 		{"lock_at", "lock_at", String},
 	},
+	Include: func(obj map[string]any) bool {
+		if quiz, _ := obj["is_quiz_lti_assignment"].(bool); quiz {
+			return false
+		}
+		types, _ := obj["submission_types"].([]any)
+		return !slices.Contains(types, any("online_quiz")) && !slices.Contains(types, any("discussion_topic"))
+	},
 }
 
-var Kinds = []Kind{Page, Assignment}
+// Discussion covers graded and ungraded discussion topics. Announcements
+// are discussion topics too, but Canvas leaves them out of this listing.
+var Discussion = Kind{
+	Key:        "discussions",
+	Name:       "discussion",
+	Collection: "discussion_topics",
+	Dir:        "discussions",
+	ModuleType: "Discussion",
+	IDField:    "id",
+	BodyField:  "message",
+	Fields: []Field{
+		{"title", "title", String},
+		{"published", "published", Bool},
+		{"discussion_type", "discussion_type", String},
+		{"pinned", "pinned", Bool},
+		{"require_initial_post", "require_initial_post", Bool},
+		{"allow_rating", "allow_rating", Bool},
+		{"delayed_post_at", "delayed_post_at", String},
+		{"lock_at", "lock_at", String},
+	},
+}
+
+// ClassicQuiz syncs the settings and description of classic quizzes, not
+// their questions.
+var ClassicQuiz = Kind{
+	Key:        "classic_quizzes",
+	Name:       "classic quiz",
+	Collection: "quizzes",
+	Dir:        "classic-quizzes",
+	ModuleType: "Quiz",
+	Wrapper:    "quiz",
+	IDField:    "id",
+	BodyField:  "description",
+	Fields: []Field{
+		{"title", "title", String},
+		{"published", "published", Bool},
+		{"quiz_type", "quiz_type", String},
+		{"time_limit", "time_limit", Number},
+		{"allowed_attempts", "allowed_attempts", Number},
+		{"shuffle_answers", "shuffle_answers", Bool},
+		{"due_at", "due_at", String},
+		{"unlock_at", "unlock_at", String},
+		{"lock_at", "lock_at", String},
+	},
+}
+
+func (k Kind) Spec() kind.Spec {
+	return kind.Spec{Key: k.Key, Name: k.Name, Dir: k.Dir, Ext: ".html", Markdown: true, ModuleType: k.ModuleType}
+}
+
+func (k Kind) List(ctx context.Context, c *canvas.Client, course string) ([]kind.Remote, error) {
+	objs, err := c.List(ctx, k.path(course, ""))
+	if err != nil {
+		return nil, err
+	}
+	var out []kind.Remote
+	for _, o := range objs {
+		if k.Include == nil || k.Include(o) {
+			out = append(out, k.remote(o))
+		}
+	}
+	return out, nil
+}
+
+func (k Kind) Fetch(ctx context.Context, c *canvas.Client, course, id string) ([]byte, error) {
+	obj, err := c.Get(ctx, k.path(course, id))
+	if err != nil {
+		return nil, err
+	}
+	return k.FromRemote(obj).Render(), nil
+}
+
+func (k Kind) Push(ctx context.Context, c *canvas.Client, course, id string, data []byte) (kind.Pushed, error) {
+	doc, err := Parse(data)
+	if err != nil {
+		return kind.Pushed{}, err
+	}
+	body, err := k.Payload(doc)
+	if err != nil {
+		return kind.Pushed{}, err
+	}
+	var obj canvas.Object
+	if id == "" {
+		obj, err = c.Post(ctx, k.path(course, ""), body)
+	} else {
+		obj, err = c.Put(ctx, k.path(course, id), body)
+	}
+	if err != nil {
+		return kind.Pushed{}, err
+	}
+	return kind.Pushed{Remote: k.remote(obj)}, nil
+}
+
+func (k Kind) Delete(ctx context.Context, c *canvas.Client, course, id string) error {
+	return c.Delete(ctx, k.path(course, id))
+}
+
+func (k Kind) Check(data []byte) (string, error) {
+	doc, err := Parse(data)
+	if err != nil {
+		return "", err
+	}
+	if _, err := k.Payload(doc); err != nil {
+		return "", err
+	}
+	title, _ := doc.Get(k.Fields[0].Key)
+	return title, nil
+}
+
+func (k Kind) path(course, id string) string {
+	p := "/api/v1/courses/" + url.PathEscape(course) + "/" + k.Collection
+	if id != "" {
+		p += "/" + url.PathEscape(id)
+	}
+	return p
+}
+
+func (k Kind) remote(obj map[string]any) kind.Remote {
+	r := kind.Remote{ID: k.ID(obj), Title: k.Title(obj), Slug: k.Slug(obj)}
+	if k.VersionField != "" {
+		r.Version, _ = obj[k.VersionField].(string)
+	} else {
+		r.Version = kind.Hash(k.FromRemote(obj).Render())
+	}
+	return r
+}
 
 // Payload builds a create/update request body from a local file. Only fields
 // present in the header or in Defaults are sent, so settings managed in
@@ -93,6 +247,9 @@ func (k Kind) Payload(d Doc) (map[string]any, error) {
 	}
 	if t, _ := obj[k.Fields[0].API].(string); t == "" {
 		return nil, fmt.Errorf("%s needs a %q", k.Name, k.Fields[0].Key)
+	}
+	if k.Wrapper == "" {
+		return obj, nil
 	}
 	return map[string]any{k.Wrapper: obj}, nil
 }
@@ -126,31 +283,7 @@ func (k Kind) Slug(obj map[string]any) string {
 	if s, _ := obj[k.SlugField].(string); s != "" {
 		return s
 	}
-	return Slugify(k.Title(obj))
-}
-
-func UpdatedAt(obj map[string]any) string {
-	s, _ := obj["updated_at"].(string)
-	return s
-}
-
-func Slugify(s string) string {
-	var b strings.Builder
-	dash := false
-	for _, r := range strings.ToLower(s) {
-		if r < unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
-			b.WriteRune(r)
-			dash = false
-		} else if !dash && b.Len() > 0 {
-			b.WriteByte('-')
-			dash = true
-		}
-	}
-	slug := strings.TrimSuffix(b.String(), "-")
-	if slug == "" {
-		return "untitled"
-	}
-	return slug
+	return kind.Slugify(k.Title(obj))
 }
 
 // Validate checks that header keys exist and their values parse.
@@ -217,6 +350,12 @@ func decode(v any) (string, bool) {
 		return v, true
 	case bool:
 		return strconv.FormatBool(v), true
+	case json.Number:
+		// Canvas reports whole numbers as 5.0; write them as 5.
+		if f, err := v.Float64(); err == nil && f == math.Trunc(f) && math.Abs(f) < 1e15 {
+			return strconv.FormatInt(int64(f), 10), true
+		}
+		return v.String(), true
 	case []any:
 		parts := make([]string, len(v))
 		for i, p := range v {

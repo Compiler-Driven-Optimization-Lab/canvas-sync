@@ -17,11 +17,12 @@ import (
 	"testing"
 
 	"cdol-infra-canvas/internal/canvas"
+	"cdol-infra-canvas/internal/kind"
 	"cdol-infra-canvas/internal/resource"
 )
 
-// fakeCanvas serves the subset of the Canvas API used by the syncer for
-// course 1, storing objects in memory.
+// fakeCanvas serves the /api/v1 collections of the HTML kinds for course 1,
+// storing objects in memory.
 type fakeCanvas struct {
 	mu    sync.Mutex
 	objs  map[string]map[int]map[string]any // collection -> id -> object
@@ -29,20 +30,15 @@ type fakeCanvas struct {
 	clock int
 }
 
+var fakeKinds = map[string]resource.Kind{"pages": resource.Page, "assignments": resource.Assignment}
+
 func newFakeCanvas() *fakeCanvas {
 	return &fakeCanvas{objs: map[string]map[int]map[string]any{"pages": {}, "assignments": {}}, ids: 100}
 }
 
-func kindFor(collection string) resource.Kind {
-	if collection == "pages" {
-		return resource.Page
-	}
-	return resource.Assignment
-}
-
-// put stores obj as a new or updated object and bumps its updated_at.
+// put stores fields as a new or updated object and bumps its updated_at.
 func (f *fakeCanvas) put(collection string, id int, fields map[string]any) map[string]any {
-	k := kindFor(collection)
+	k := fakeKinds[collection]
 	obj := f.objs[collection][id]
 	if obj == nil {
 		obj = map[string]any{k.IDField: id}
@@ -52,7 +48,7 @@ func (f *fakeCanvas) put(collection string, id int, fields map[string]any) map[s
 		obj[key] = v
 	}
 	if collection == "pages" {
-		obj["url"] = resource.Slugify(obj["title"].(string))
+		obj["url"] = kind.Slugify(obj["title"].(string))
 	}
 	f.clock++
 	obj["updated_at"] = fmt.Sprintf("2026-01-01T00:00:%02dZ", f.clock)
@@ -86,12 +82,14 @@ func (f *fakeCanvas) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			list = append(list, f.objs[collection][id])
 		}
 		out = list
+	case f.objs[collection][id] == nil && r.Method != http.MethodPost:
+		http.NotFound(w, r)
+		return
 	case r.Method == http.MethodGet:
-		if f.objs[collection][id] == nil {
-			http.NotFound(w, r)
-			return
-		}
 		out = f.objs[collection][id]
+	case r.Method == http.MethodDelete:
+		out = f.objs[collection][id]
+		delete(f.objs[collection], id)
 	case r.Method == http.MethodPost || r.Method == http.MethodPut:
 		var body map[string]map[string]any
 		dec := json.NewDecoder(r.Body)
@@ -103,11 +101,8 @@ func (f *fakeCanvas) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if r.Method == http.MethodPost {
 			f.ids++
 			id = f.ids
-		} else if f.objs[collection][id] == nil {
-			http.NotFound(w, r)
-			return
 		}
-		out = f.put(collection, id, body[kindFor(collection).Wrapper])
+		out = f.put(collection, id, body[fakeKinds[collection].Wrapper])
 	default:
 		http.Error(w, "unsupported", http.StatusMethodNotAllowed)
 		return
@@ -126,7 +121,23 @@ func writeFile(t *testing.T, root, rel, content string) {
 	}
 }
 
-func statusMap(t *testing.T, s *Syncer) map[string]Change {
+func targets() []kind.Target {
+	return []kind.Target{
+		{Kind: resource.Page, Dir: "pages"},
+		{Kind: resource.Assignment, Dir: "assignments"},
+	}
+}
+
+func newSyncer(t *testing.T, srv *httptest.Server, root string, out io.Writer) *Syncer {
+	t.Helper()
+	s, err := New(canvas.New(srv.URL, "token"), "1", root, targets(), out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+func expectStatus(t *testing.T, s *Syncer, want map[string]Change) {
 	t.Helper()
 	items, err := s.Status(context.Background(), nil)
 	if err != nil {
@@ -136,12 +147,6 @@ func statusMap(t *testing.T, s *Syncer) map[string]Change {
 	for _, it := range items {
 		got[it.Path] = it.Change
 	}
-	return got
-}
-
-func expectStatus(t *testing.T, s *Syncer, want map[string]Change) {
-	t.Helper()
-	got := statusMap(t, s)
 	if fmt.Sprint(got) != fmt.Sprint(want) {
 		t.Fatalf("status = %v, want %v", got, want)
 	}
@@ -158,10 +163,7 @@ func TestSyncCycle(t *testing.T) {
 	writeFile(t, root, "pages/home.html", "<!--canvas\ntitle: Home\nfront_page: true\n-->\n<p>home</p>\n")
 	writeFile(t, root, "assignments/lab-1.html", "<!--canvas\ntitle: Lab 1\npoints_possible: 10\n-->\n<p>lab</p>\n")
 
-	s, err := New(canvas.New(srv.URL, "token"), "1", root, io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := newSyncer(t, srv, root, io.Discard)
 	expectStatus(t, s, map[string]Change{
 		"assignments/lab-1.html": LocalNew,
 		"pages/home.html":        LocalNew,
@@ -195,7 +197,7 @@ func TestSyncCycle(t *testing.T) {
 		t.Errorf("pulled file = %q, want %q", data, want)
 	}
 
-	// Edits on both sides are a conflict that push refuses without --force.
+	// Edits on both sides are a conflict that push refuses without -force.
 	fake.put("pages", 102, map[string]any{"body": "<p>edited in canvas</p>"})
 	expectStatus(t, s, map[string]Change{"pages/home.html": RemoteModified})
 	writeFile(t, root, "pages/home.html", "<!--canvas\ntitle: Home\n-->\n<p>edited locally</p>\n")
@@ -226,10 +228,7 @@ func TestPushAdoptsSameTitleOnlyWithForce(t *testing.T) {
 	root := t.TempDir()
 	writeFile(t, root, "pages/home.html", "<!--canvas\ntitle: Home\n-->\n<p>new</p>\n")
 	var out bytes.Buffer
-	s, err := New(canvas.New(srv.URL, "token"), "1", root, &out)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := newSyncer(t, srv, root, &out)
 
 	// Pull must not clobber the untracked local file either.
 	if err := s.Pull(ctx, nil); err != nil {
@@ -239,7 +238,7 @@ func TestPushAdoptsSameTitleOnlyWithForce(t *testing.T) {
 		t.Fatal(err)
 	}
 	if len(fake.objs["pages"]) != 1 || fake.objs["pages"][1]["body"] != "<p>old</p>" {
-		t.Fatalf("pages changed without --force: %v\n%s", fake.objs["pages"], out.String())
+		t.Fatalf("pages changed without -force: %v\n%s", fake.objs["pages"], out.String())
 	}
 
 	s.Force = true
@@ -252,6 +251,126 @@ func TestPushAdoptsSameTitleOnlyWithForce(t *testing.T) {
 	expectStatus(t, s, map[string]Change{})
 }
 
+func TestPrune(t *testing.T) {
+	ctx := context.Background()
+	fake := newFakeCanvas()
+	fake.put("pages", 1, map[string]any{"title": "Copy", "body": "<p>copy</p>"})
+	fake.put("pages", 2, map[string]any{"title": "Edited", "body": "<p>x</p>"})
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+
+	root := t.TempDir()
+	var out bytes.Buffer
+	s := newSyncer(t, srv, root, &out)
+	if err := s.Pull(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	os.Remove(filepath.Join(root, "pages/copy.html"))
+	os.Remove(filepath.Join(root, "pages/edited.html"))
+	fake.put("pages", 2, map[string]any{"body": "<p>edited in canvas</p>"})
+
+	// Without -prune a deletion is only reported.
+	if err := s.Push(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.objs["pages"]) != 2 {
+		t.Fatal("push deleted without -prune")
+	}
+
+	// -prune deletes, but not a page edited in Canvas since the last sync.
+	s.Prune = true
+	if err := s.Push(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if fake.objs["pages"][1] != nil || fake.objs["pages"][2] == nil {
+		t.Fatalf("pages = %v\n%s", fake.objs["pages"], out.String())
+	}
+	expectStatus(t, s, map[string]Change{"pages/edited.html": LocalDeleted})
+
+	s.Force = true
+	if err := s.Push(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.objs["pages"]) != 0 {
+		t.Fatalf("pages = %v", fake.objs["pages"])
+	}
+	expectStatus(t, s, map[string]Change{})
+}
+
+func TestPullOnlyTargetsAreNeverPushed(t *testing.T) {
+	ctx := context.Background()
+	fake := newFakeCanvas()
+	fake.put("assignments", 1, map[string]any{"name": "Quiz-like", "description": "<p>a</p>"})
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+
+	root := t.TempDir()
+	s := newSyncer(t, srv, root, io.Discard)
+	s.Targets[1].PullOnly = true
+	if err := s.Pull(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, root, "assignments/quiz-like.html", "<!--canvas\ntitle: Quiz-like\n-->\n<p>changed</p>\n")
+	writeFile(t, root, "assignments/new.html", "<!--canvas\ntitle: New\n-->\n<p>new</p>\n")
+	s.Force = true
+	if err := s.Push(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.objs["assignments"]) != 1 || fake.objs["assignments"][1]["description"] != "<p>a</p>" {
+		t.Fatalf("pull-only assignments were pushed: %v", fake.objs["assignments"])
+	}
+}
+
+type upperRenderer struct{}
+
+// Render stands in for Markdown: it upper-cases the body of a header file.
+func (upperRenderer) Render(src []byte) ([]byte, error) {
+	d, err := resource.Parse(src)
+	if err != nil {
+		return nil, err
+	}
+	d.Body = strings.ToUpper(d.Body)
+	return d.Render(), nil
+}
+
+func TestMarkdownIsRenderedAndOneWay(t *testing.T) {
+	ctx := context.Background()
+	fake := newFakeCanvas()
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+
+	root := t.TempDir()
+	writeFile(t, root, "pages/about.md", "<!--canvas\ntitle: About\n-->\nhello\n")
+	var out bytes.Buffer
+	s := newSyncer(t, srv, root, &out)
+
+	if _, err := s.Status(ctx, nil); err == nil {
+		t.Fatal("status accepted Markdown without a renderer")
+	}
+	s.Render = upperRenderer{}
+	if err := s.Push(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if body := fake.objs["pages"][101]["body"]; body != "HELLO\n" {
+		t.Fatalf("body = %q", body)
+	}
+
+	// A Canvas edit is never pulled over the Markdown source.
+	fake.put("pages", 101, map[string]any{"body": "<p>edited</p>"})
+	s.Force = true
+	if err := s.Pull(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if data, _ := os.ReadFile(filepath.Join(root, "pages/about.md")); string(data) != "<!--canvas\ntitle: About\n-->\nhello\n" {
+		t.Fatalf("pull overwrote the Markdown source: %q", data)
+	}
+
+	writeFile(t, root, "pages/about.html", "<!--canvas\ntitle: About\n-->\n")
+	if _, err := s.Status(ctx, nil); err == nil || !strings.Contains(err.Error(), "keep one") {
+		t.Fatalf("err = %v, want a duplicate-source error", err)
+	}
+}
+
 func TestStateForgetsItemsGoneOnBothSides(t *testing.T) {
 	ctx := context.Background()
 	fake := newFakeCanvas()
@@ -260,10 +379,7 @@ func TestStateForgetsItemsGoneOnBothSides(t *testing.T) {
 
 	root := t.TempDir()
 	writeFile(t, root, "pages/tmp.html", "<!--canvas\ntitle: Tmp\n-->\n<p>tmp</p>\n")
-	s, err := New(canvas.New(srv.URL, "token"), "1", root, io.Discard)
-	if err != nil {
-		t.Fatal(err)
-	}
+	s := newSyncer(t, srv, root, io.Discard)
 	if err := s.Push(ctx, nil); err != nil {
 		t.Fatal(err)
 	}

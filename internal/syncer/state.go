@@ -1,8 +1,6 @@
 package syncer
 
 import (
-	"crypto/sha256"
-	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -18,13 +16,13 @@ const StateFile = ".canvas-state.json"
 //
 // Canvas rewrites submitted HTML (sanitizing it and adding attributes), so a
 // pushed body never round-trips byte for byte. Changes are therefore detected
-// by comparing the local file against Hash and Canvas's updated_at against
-// UpdatedAt, never by comparing HTML.
+// by comparing the local file against Hash and the Canvas object's version
+// (see kind.Remote) against Version, never by comparing HTML.
 type Entry struct {
-	Kind      string `json:"kind"`
-	ID        string `json:"id"`
-	Hash      string `json:"hash"`
-	UpdatedAt string `json:"updated_at"`
+	Kind    string `json:"kind"`
+	ID      string `json:"id"`
+	Hash    string `json:"hash"`
+	Version string `json:"version"`
 }
 
 type State struct {
@@ -54,9 +52,4 @@ func (s *State) Save(path string) error {
 		return err
 	}
 	return os.WriteFile(path, append(data, '\n'), 0o644)
-}
-
-func hash(data []byte) string {
-	sum := sha256.Sum256(data)
-	return hex.EncodeToString(sum[:])
 }

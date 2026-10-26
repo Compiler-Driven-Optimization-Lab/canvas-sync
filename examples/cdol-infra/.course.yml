@@ -1,10 +1,8 @@
-# Course synced by canvas-sync.
+# CDOL Infrastructure Documentation
 canvas:
   base_url: https://canvas.ualberta.ca
   course_id: 37629
 
-# Content types to sync, keyed by Canvas collection. Omit this section to
-# sync both pages and assignments from their default directories.
 content:
   pages:
     dir: pages
@@ -12,3 +10,30 @@ content:
     dir: assignments
     defaults:
       published: false
+  discussions:
+    dir: discussions
+  quizzes:
+    dir: quizzes
+    mode: pull            # managed in the New Quizzes editor for now
+  classic_quizzes:
+    dir: classic-quizzes
+    mode: pull
+
+render:
+  layouts: layouts
+  styles:
+    p: "margin: 0 0 12px 0; max-width: 680px; font-size: 16px; line-height: 1.65; color: #1a1a1a;"
+    li: "max-width: 680px; font-size: 16px; line-height: 1.65; color: #1a1a1a;"
+    h2: "margin: 24px 0 10px 0; font-size: 26px; color: #275d38;"
+    h3: "margin: 20px 0 8px 0; font-size: 20px; color: #275d38;"
+    a: "color: #275d38;"
+    code: "font-size: 14px; background: #f4f4f4; padding: 1px 4px;"
+  files:
+    banner: /courses/37629/files/9579876/preview
+    logo: /courses/37629/files/9579864/preview
+    # The buttons are in a personal files folder and only load with their
+    # verifier; moving them into the course's files removes the need for it.
+    button-modules: https://canvas.ualberta.ca/users/174959/files/5452552/preview?verifier=ghb4Bq3a2zA4ZoIMDDc8S5K1edm41MTA7hlazw0a
+    button-syllabus: https://canvas.ualberta.ca/users/174959/files/5452548/preview?verifier=91AsLGEnwKUyahDl7zuPedLBcFoZikCszXbhkuRf
+    button-resources: https://canvas.ualberta.ca/users/174959/files/5452542/preview?verifier=aJ4pTiCydFPnqgHNrIRrWGwam9TwfLvxgVaWYFex
+    button-discord: https://canvas.ualberta.ca/users/174959/files/5452543/preview?verifier=T8ZV33p8GFdQlsQtfyXT6iYl3JblPowaFsg7ph7Y

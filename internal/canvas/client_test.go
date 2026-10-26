@@ -25,7 +25,7 @@ func TestListFollowsPagination(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	objs, err := New(srv.URL, "secret").List(context.Background(), "/courses/1/pages")
+	objs, err := New(srv.URL, "secret").List(context.Background(), "/api/v1/courses/1/pages")
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -41,7 +41,7 @@ func TestListRefusesOffHostLinks(t *testing.T) {
 	}))
 	defer srv.Close()
 
-	if _, err := New(srv.URL, "secret").List(context.Background(), "/courses/1/pages"); err == nil {
+	if _, err := New(srv.URL, "secret").List(context.Background(), "/api/v1/courses/1/pages"); err == nil {
 		t.Error("expected an error for an off-host pagination link")
 	}
 }

@@ -14,6 +14,9 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"cdol-infra-canvas/internal/kind"
+	"cdol-infra-canvas/internal/newquiz"
+	"cdol-infra-canvas/internal/render"
 	"cdol-infra-canvas/internal/resource"
 )
 
@@ -26,15 +29,24 @@ type Config struct {
 		CourseID string `yaml:"course_id"`
 	} `yaml:"canvas"`
 
-	// Content selects which kinds to sync, keyed by API collection name
-	// ("pages", "assignments"). When empty, every kind is synced from its
-	// default directory.
+	// Content selects which kinds to sync, keyed by kind (see Kinds). When
+	// empty, every kind is synced from its default directory.
 	Content map[string]Content `yaml:"content"`
+
+	Render render.Config `yaml:"render"`
 }
 
 type Content struct {
-	Dir      string            `yaml:"dir"`
+	Dir string `yaml:"dir"`
+	// Mode is "sync" (the default) or "pull", which keeps the files up to
+	// date with Canvas but never pushes them.
+	Mode     string            `yaml:"mode"`
 	Defaults map[string]string `yaml:"defaults"`
+}
+
+// Kinds returns every kind canvas-sync knows, in sync order.
+func Kinds() []kind.Kind {
+	return []kind.Kind{resource.Page, resource.Assignment, resource.Discussion, newquiz.New(), resource.ClassicQuiz}
 }
 
 func Load(file string) (*Config, error) {
@@ -51,53 +63,78 @@ func Load(file string) (*Config, error) {
 	if c.Canvas.BaseURL == "" || c.Canvas.CourseID == "" {
 		return nil, fmt.Errorf("%s: canvas.base_url and canvas.course_id are required", file)
 	}
-	if _, err := c.Kinds(); err != nil {
+	if _, err := c.Targets(); err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	if err := c.Render.Validate(); err != nil {
 		return nil, fmt.Errorf("%s: %w", file, err)
 	}
 	return &c, nil
 }
 
-// Kinds returns the kinds this course syncs, with its directory and default
-// overrides applied.
-func (c *Config) Kinds() ([]resource.Kind, error) {
-	if len(c.Content) == 0 {
-		return resource.Kinds, nil
-	}
+// Targets returns the kinds this course syncs, with its overrides applied.
+func (c *Config) Targets() ([]kind.Target, error) {
 	known := map[string]bool{}
-	var kinds []resource.Kind
-	for _, k := range resource.Kinds {
-		known[k.Collection] = true
-		content, ok := c.Content[k.Collection]
-		if !ok {
+	dirs := map[string]string{}
+	var targets []kind.Target
+	for _, k := range Kinds() {
+		spec := k.Spec()
+		known[spec.Key] = true
+		content, ok := c.Content[spec.Key]
+		if len(c.Content) > 0 && !ok {
 			continue
 		}
+		t := kind.Target{Kind: k, Dir: spec.Dir}
 		if content.Dir != "" {
 			dir := path.Clean(content.Dir)
 			if path.IsAbs(dir) || dir == ".." || strings.HasPrefix(dir, "../") {
-				return nil, fmt.Errorf("content.%s.dir must stay inside the course repository", k.Collection)
+				return nil, fmt.Errorf("content.%s.dir must stay inside the course repository", spec.Key)
 			}
-			k.Dir = dir
+			t.Dir = dir
 		}
-		k.Defaults = nil
-		keys := make([]string, 0, len(content.Defaults))
-		for key := range content.Defaults {
-			keys = append(keys, key)
+		if other, ok := dirs[t.Dir]; ok {
+			return nil, fmt.Errorf("content.%s and content.%s both use %s/", other, spec.Key, t.Dir)
 		}
-		sort.Strings(keys)
-		for _, key := range keys {
-			k.Defaults = append(k.Defaults, resource.KV{Key: key, Value: content.Defaults[key]})
+		dirs[t.Dir] = spec.Key
+		switch content.Mode {
+		case "", "sync":
+		case "pull":
+			t.PullOnly = true
+		default:
+			return nil, fmt.Errorf("content.%s.mode must be sync or pull", spec.Key)
 		}
-		if err := k.Validate(k.Defaults); err != nil {
-			return nil, fmt.Errorf("content.%s.defaults: %w", k.Collection, err)
+		if len(content.Defaults) > 0 {
+			rk, ok := k.(resource.Kind)
+			if !ok {
+				return nil, fmt.Errorf("content.%s.defaults: %s files take no defaults", spec.Key, spec.Name)
+			}
+			keys := make([]string, 0, len(content.Defaults))
+			for key := range content.Defaults {
+				keys = append(keys, key)
+			}
+			sort.Strings(keys)
+			rk.Defaults = nil
+			for _, key := range keys {
+				rk.Defaults = append(rk.Defaults, resource.KV{Key: key, Value: content.Defaults[key]})
+			}
+			if err := rk.Validate(rk.Defaults); err != nil {
+				return nil, fmt.Errorf("content.%s.defaults: %w", spec.Key, err)
+			}
+			t.Kind = rk
 		}
-		kinds = append(kinds, k)
+		targets = append(targets, t)
 	}
 	for name := range c.Content {
 		if !known[name] {
 			return nil, errors.New("content." + name + ": unknown content type")
 		}
 	}
-	return kinds, nil
+	return targets, nil
+}
+
+// Renderer builds the Markdown renderer for the course rooted at root.
+func (c *Config) Renderer(root string) (*render.Renderer, error) {
+	return render.New(root, c.Render, render.Course{BaseURL: c.Canvas.BaseURL, ID: c.Canvas.CourseID})
 }
 
 // ParseURL extracts the Canvas base URL and course ID from any URL inside a
@@ -129,8 +166,9 @@ func Template(baseURL, courseID, name string) []byte {
   base_url: %s
   course_id: %s
 
-# Content types to sync, keyed by Canvas collection. Remove an entry to stop
-# syncing that type. Each takes a local dir and optional header defaults:
+# Content types to sync. Remove an entry to stop syncing that type. Each
+# takes a local dir, a mode (sync, or pull to never push), and for HTML
+# types optional header defaults:
 #
 #   assignments:
 #     dir: assignments
@@ -138,8 +176,19 @@ func Template(baseURL, courseID, name string) []byte {
 #       published: false
 content:
 `, baseURL, courseID)
-	for _, k := range resource.Kinds {
-		fmt.Fprintf(&b, "  %s:\n    dir: %s\n", k.Collection, k.Dir)
+	for _, k := range Kinds() {
+		spec := k.Spec()
+		fmt.Fprintf(&b, "  %s:\n    dir: %s\n", spec.Key, spec.Dir)
 	}
+	b.WriteString(`
+# Markdown pages (pages/*.md) are rendered to HTML before pushing:
+#
+# render:
+#   layouts: layouts        # layouts/home.html, used with "layout: home"
+#   styles:                 # inline styles for elements from Markdown
+#     p: "margin: 0 0 12px; line-height: 1.6;"
+#   files:                  # ![alt](file:banner) and {{ file "banner" }}
+#     banner: /courses/1/files/2/preview
+`)
 	return []byte(b.String())
 }

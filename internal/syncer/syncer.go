@@ -4,9 +4,9 @@ package syncer
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"io"
-	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -14,7 +14,7 @@ import (
 	"strings"
 
 	"cdol-infra-canvas/internal/canvas"
-	"cdol-infra-canvas/internal/resource"
+	"cdol-infra-canvas/internal/kind"
 )
 
 type Change int
@@ -46,28 +46,35 @@ func (c Change) String() string {
 // Item is one local file or Canvas object and how it differs from the last sync.
 type Item struct {
 	Path   string // slash-separated, relative to the repository root
-	Kind   resource.Kind
+	Target kind.Target
 	ID     string // Canvas ID; empty for files never pushed
 	Change Change
 
-	local  []byte        // file contents; nil when the file is absent
-	remote canvas.Object // listing entry; nil when absent from Canvas
+	local  []byte       // contents to push (rendered for Markdown); nil when absent
+	remote *kind.Remote // nil when absent from Canvas
+}
+
+// Renderer turns a Markdown source file into the HTML file it stands for.
+type Renderer interface {
+	Render(src []byte) ([]byte, error)
 }
 
 type Syncer struct {
 	Client   *canvas.Client
 	CourseID string
 	Root     string
-	Kinds    []resource.Kind
+	Targets  []kind.Target
+	Render   Renderer // nil rejects Markdown files
 	Out      io.Writer
 	DryRun   bool
 	Force    bool
+	Prune    bool // let push delete Canvas objects whose files were deleted
 
-	state  *State
-	pruned bool // entries were dropped from state but not yet saved
+	state      *State
+	stateDirty bool // entries were dropped from state but not yet saved
 }
 
-func New(client *canvas.Client, courseID, root string, out io.Writer) (*Syncer, error) {
+func New(client *canvas.Client, courseID, root string, targets []kind.Target, out io.Writer) (*Syncer, error) {
 	state, err := LoadState(filepath.Join(root, StateFile))
 	if err != nil {
 		return nil, err
@@ -76,7 +83,7 @@ func New(client *canvas.Client, courseID, root string, out io.Writer) (*Syncer, 
 		Client:   client,
 		CourseID: courseID,
 		Root:     root,
-		Kinds:    resource.Kinds,
+		Targets:  targets,
 		Out:      out,
 		state:    state,
 	}, nil
@@ -86,12 +93,12 @@ func New(client *canvas.Client, courseID, root string, out io.Writer) (*Syncer, 
 // when any are given (a path may be a file or a directory).
 func (s *Syncer) Status(ctx context.Context, paths []string) ([]Item, error) {
 	var items []Item
-	for _, k := range s.Kinds {
-		kindItems, err := s.kindStatus(ctx, k)
+	for _, t := range s.Targets {
+		targetItems, err := s.targetStatus(ctx, t)
 		if err != nil {
 			return nil, err
 		}
-		for _, it := range kindItems {
+		for _, it := range targetItems {
 			if it.Change != Unchanged && matches(paths, it.Path) {
 				items = append(items, it)
 			}
@@ -101,45 +108,57 @@ func (s *Syncer) Status(ctx context.Context, paths []string) ([]Item, error) {
 	return items, nil
 }
 
-func (s *Syncer) kindStatus(ctx context.Context, k resource.Kind) ([]Item, error) {
-	objs, err := s.Client.List(ctx, s.collection(k))
-	if err != nil {
-		return nil, err
+// Tracked returns every tracked file of the given target with its Canvas ID.
+func (s *Syncer) Tracked(t kind.Target) map[string]string {
+	out := map[string]string{}
+	for p, e := range s.state.Entries {
+		if e.Kind == t.Kind.Spec().Key {
+			out[p] = e.ID
+		}
 	}
-	remote := map[string]canvas.Object{}
-	for _, o := range objs {
-		remote[k.ID(o)] = o
+	return out
+}
+
+func (s *Syncer) targetStatus(ctx context.Context, t kind.Target) ([]Item, error) {
+	spec := t.Kind.Spec()
+	remotes, err := t.Kind.List(ctx, s.Client, s.CourseID)
+	if err != nil {
+		return nil, fmt.Errorf("listing %s: %w", spec.Key, err)
+	}
+	remote := map[string]*kind.Remote{}
+	for i := range remotes {
+		remote[remotes[i].ID] = &remotes[i]
 	}
 
-	files, err := filepath.Glob(filepath.Join(s.Root, k.Dir, "*.html"))
+	files, err := s.localFiles(t)
 	if err != nil {
 		return nil, err
 	}
 	var items []Item
 	onDisk := map[string]bool{}
-	for _, f := range files {
-		data, err := os.ReadFile(f)
+	for _, p := range files {
+		data, err := s.load(p, spec)
 		if err != nil {
-			return nil, err
+			return nil, fmt.Errorf("%s: %w", p, err)
 		}
-		it := Item{Path: k.Dir + "/" + filepath.Base(f), Kind: k, local: data}
-		onDisk[it.Path] = true
-		e := s.state.Entries[it.Path]
+		it := Item{Path: p, Target: t, local: data}
+		onDisk[p] = true
+		e := s.state.Entries[p]
 		if e == nil {
 			it.Change = LocalNew
 			items = append(items, it)
 			continue
 		}
 		it.ID, it.remote = e.ID, remote[e.ID]
-		localChanged := hash(data) != e.Hash
+		localChanged := kind.Hash(data) != e.Hash
 		switch {
 		case it.remote == nil:
 			it.Change = RemoteDeleted
-		case resource.UpdatedAt(it.remote) != e.UpdatedAt && localChanged:
+		case it.remote.Version != e.Version && localChanged:
 			it.Change = Conflict
 		case localChanged:
 			it.Change = LocalModified
-		case resource.UpdatedAt(it.remote) != e.UpdatedAt:
+		case it.remote.Version != e.Version:
 			it.Change = RemoteModified
 		}
 		items = append(items, it)
@@ -148,7 +167,7 @@ func (s *Syncer) kindStatus(ctx context.Context, k resource.Kind) ([]Item, error
 	tracked := map[string]bool{}
 	taken := map[string]bool{}
 	for p, e := range s.state.Entries {
-		if e.Kind != k.Name {
+		if e.Kind != spec.Key {
 			continue
 		}
 		tracked[e.ID], taken[p] = true, true
@@ -158,10 +177,10 @@ func (s *Syncer) kindStatus(ctx context.Context, k resource.Kind) ([]Item, error
 		if remote[e.ID] == nil {
 			// Gone on both sides, so there is nothing left to sync.
 			delete(s.state.Entries, p)
-			s.pruned = true
+			s.stateDirty = true
 			continue
 		}
-		items = append(items, Item{Path: p, Kind: k, ID: e.ID, Change: LocalDeleted, remote: remote[e.ID]})
+		items = append(items, Item{Path: p, Target: t, ID: e.ID, Change: LocalDeleted, remote: remote[e.ID]})
 	}
 
 	ids := make([]string, 0, len(remote))
@@ -172,25 +191,59 @@ func (s *Syncer) kindStatus(ctx context.Context, k resource.Kind) ([]Item, error
 	}
 	sort.Strings(ids)
 	for _, id := range ids {
-		o := remote[id]
-		p := k.Dir + "/" + k.Slug(o) + ".html"
+		r := remote[id]
+		p := t.Dir + "/" + r.Slug + spec.Ext
 		if taken[p] {
-			p = k.Dir + "/" + k.Slug(o) + "-" + id + ".html"
+			p = t.Dir + "/" + r.Slug + "-" + id + spec.Ext
 		}
 		taken[p] = true
-		items = append(items, Item{Path: p, Kind: k, ID: id, Change: RemoteNew, remote: o})
+		items = append(items, Item{Path: p, Target: t, ID: id, Change: RemoteNew, remote: r})
 	}
 	return items, nil
 }
 
-// status is Status for commands that write, which also persist the removal
-// of entries that are gone on both sides.
-func (s *Syncer) status(ctx context.Context, paths []string) ([]Item, error) {
-	items, err := s.Status(ctx, paths)
-	if err != nil || !s.pruned || s.DryRun {
-		return items, err
+// localFiles lists a target's files. A kind that accepts Markdown may have
+// foo.md in place of foo.html, but not both.
+func (s *Syncer) localFiles(t kind.Target) ([]string, error) {
+	spec := t.Kind.Spec()
+	exts := []string{spec.Ext}
+	if spec.Markdown {
+		exts = append(exts, ".md")
 	}
-	return items, s.saveState()
+	var files []string
+	stems := map[string]string{}
+	for _, ext := range exts {
+		matches, err := filepath.Glob(filepath.Join(s.Root, filepath.FromSlash(t.Dir), "*"+ext))
+		if err != nil {
+			return nil, err
+		}
+		for _, m := range matches {
+			p := t.Dir + "/" + filepath.Base(m)
+			stem := strings.TrimSuffix(p, ext)
+			if other, ok := stems[stem]; ok {
+				return nil, fmt.Errorf("%s and %s describe the same %s; keep one", other, p, spec.Name)
+			}
+			stems[stem] = p
+			files = append(files, p)
+		}
+	}
+	return files, nil
+}
+
+// load reads a local file, rendering Markdown into the HTML it stands for.
+func (s *Syncer) load(p string, spec kind.Spec) ([]byte, error) {
+	data, err := os.ReadFile(s.abs(p))
+	if err != nil || !isMarkdown(p, spec) {
+		return data, err
+	}
+	if s.Render == nil {
+		return nil, errors.New("markdown rendering is not configured")
+	}
+	return s.Render.Render(data)
+}
+
+func isMarkdown(p string, spec kind.Spec) bool {
+	return spec.Markdown && strings.HasSuffix(p, ".md")
 }
 
 // Pull writes Canvas changes into local files. Local edits are never
@@ -201,23 +254,32 @@ func (s *Syncer) Pull(ctx context.Context, paths []string) error {
 		return err
 	}
 	for _, it := range items {
+		md := isMarkdown(it.Path, it.Target.Kind.Spec())
 		switch it.Change {
-		case RemoteModified:
-			err = s.pull(ctx, it)
-		case RemoteNew:
-			if _, statErr := os.Stat(s.abs(it.Path)); statErr == nil && !s.Force {
-				s.skip(it, "an untracked local file has this name; push --force to adopt the Canvas %s, or pull --force to overwrite the file", it.Kind.Name)
+		case RemoteModified, Conflict:
+			if md {
+				s.skip(it, "modified in Canvas, but generated from Markdown; edit the .md file, or push -force to overwrite the Canvas edit")
+				continue
+			}
+			if it.Change == Conflict && !s.Force {
+				s.skip(it, "modified in both; pull -force to replace it with the Canvas version")
 				continue
 			}
 			err = s.pull(ctx, it)
-		case Conflict, LocalDeleted:
-			if !s.Force {
-				s.skip(it, "%s; pull --force to replace it with the Canvas version", it.Change)
+		case RemoteNew:
+			if _, statErr := os.Stat(s.abs(it.Path)); statErr == nil && !s.Force {
+				s.skip(it, "an untracked local file has this name; push -force to adopt the Canvas %s, or pull -force to overwrite the file", it.Target.Kind.Spec().Name)
+				continue
+			}
+			err = s.pull(ctx, it)
+		case LocalDeleted:
+			if md || !s.Force {
+				s.skip(it, "deleted locally; push -prune to delete it in Canvas, or pull -force to restore it")
 				continue
 			}
 			err = s.pull(ctx, it)
 		case RemoteDeleted:
-			s.skip(it, "deleted in Canvas; delete the file, or push --force to recreate it")
+			s.skip(it, "deleted in Canvas; delete the file, or push -force to recreate it")
 		}
 		if err != nil {
 			return err
@@ -237,6 +299,12 @@ func (s *Syncer) Push(ctx context.Context, paths []string) error {
 		if !matches(paths, it.Path) {
 			continue
 		}
+		if it.Target.PullOnly {
+			if it.Change != RemoteNew && it.Change != RemoteModified {
+				s.skip(it, "%s are pull-only in .course.yml", it.Target.Kind.Spec().Key)
+			}
+			continue
+		}
 		switch it.Change {
 		case LocalNew:
 			err = s.pushNew(ctx, it, items)
@@ -244,20 +312,20 @@ func (s *Syncer) Push(ctx context.Context, paths []string) error {
 			err = s.push(ctx, it, it.ID)
 		case Conflict:
 			if !s.Force {
-				s.skip(it, "modified in Canvas since the last sync; pull first, or push --force to overwrite")
+				s.skip(it, "modified in Canvas since the last sync; pull first, or push -force to overwrite")
 				continue
 			}
 			err = s.push(ctx, it, it.ID)
 		case RemoteDeleted:
 			if !s.Force {
-				s.skip(it, "deleted in Canvas; push --force to recreate it")
+				s.skip(it, "deleted in Canvas; push -force to recreate it")
 				continue
 			}
 			err = s.push(ctx, it, "")
 		case RemoteModified:
 			s.skip(it, "modified in Canvas; run pull")
 		case LocalDeleted:
-			s.skip(it, "deleted locally; delete it in Canvas by hand")
+			err = s.delete(ctx, it)
 		}
 		if err != nil {
 			return err
@@ -266,24 +334,34 @@ func (s *Syncer) Push(ctx context.Context, paths []string) error {
 	return nil
 }
 
+// status is Status for commands that write, which also persist the removal
+// of entries that are gone on both sides.
+func (s *Syncer) status(ctx context.Context, paths []string) ([]Item, error) {
+	items, err := s.Status(ctx, paths)
+	if err != nil || !s.stateDirty || s.DryRun {
+		return items, err
+	}
+	return items, s.saveState()
+}
+
 // pushNew creates a Canvas object for an untracked file, unless one with the
 // same title already exists, in which case Force adopts and overwrites it.
 func (s *Syncer) pushNew(ctx context.Context, it Item, items []Item) error {
-	doc, err := resource.Parse(it.local)
+	spec := it.Target.Kind.Spec()
+	title, err := it.Target.Kind.Check(it.local)
 	if err != nil {
 		return fmt.Errorf("%s: %w", it.Path, err)
 	}
-	title, _ := doc.Get(it.Kind.Fields[0].Key)
 	for _, other := range items {
-		if other.Kind.Name != it.Kind.Name || other.remote == nil || it.Kind.Title(other.remote) != title {
+		if other.Target.Kind.Spec().Key != spec.Key || other.remote == nil || other.remote.Title != title {
 			continue
 		}
 		if other.Change != RemoteNew {
-			s.skip(it, "Canvas %s %q is already tracked by %s", it.Kind.Name, title, other.Path)
+			s.skip(it, "Canvas %s %q is already tracked by %s", spec.Name, title, other.Path)
 			return nil
 		}
 		if !s.Force {
-			s.skip(it, "Canvas already has a %s titled %q; push --force to adopt and overwrite it", it.Kind.Name, title)
+			s.skip(it, "Canvas already has a %s titled %q; push -force to adopt and overwrite it", spec.Name, title)
 			return nil
 		}
 		return s.push(ctx, it, other.ID)
@@ -293,12 +371,8 @@ func (s *Syncer) pushNew(ctx context.Context, it Item, items []Item) error {
 
 // push creates (id == "") or updates a Canvas object from a local file.
 func (s *Syncer) push(ctx context.Context, it Item, id string) error {
-	doc, err := resource.Parse(it.local)
-	if err != nil {
-		return fmt.Errorf("%s: %w", it.Path, err)
-	}
-	body, err := it.Kind.Payload(doc)
-	if err != nil {
+	k := it.Target.Kind
+	if _, err := k.Check(it.local); err != nil {
 		return fmt.Errorf("%s: %w", it.Path, err)
 	}
 	if id == "" {
@@ -310,21 +384,49 @@ func (s *Syncer) push(ctx context.Context, it Item, id string) error {
 		return nil
 	}
 
-	var obj canvas.Object
-	if id == "" {
-		obj, err = s.Client.Post(ctx, s.collection(it.Kind), body)
-	} else {
-		obj, err = s.Client.Put(ctx, s.collection(it.Kind)+"/"+url.PathEscape(id), body)
-	}
+	res, err := k.Push(ctx, s.Client, s.CourseID, id, it.local)
 	if err != nil {
+		if res.ID == "" {
+			res.ID = id
+		}
+		if s.state.Entries[it.Path] == nil && res.ID != "" {
+			// Created or adopted but incomplete: track it with no hash, so
+			// the file counts as modified and the next push finishes the job.
+			s.state.Entries[it.Path] = &Entry{Kind: k.Spec().Key, ID: res.ID}
+			if saveErr := s.saveState(); saveErr != nil {
+				return saveErr
+			}
+		}
 		return fmt.Errorf("%s: %w", it.Path, err)
 	}
-	s.state.Entries[it.Path] = &Entry{
-		Kind:      it.Kind.Name,
-		ID:        it.Kind.ID(obj),
-		Hash:      hash(it.local),
-		UpdatedAt: resource.UpdatedAt(obj),
+	pushed := it.local
+	if res.Data != nil && !isMarkdown(it.Path, k.Spec()) {
+		if err := os.WriteFile(s.abs(it.Path), res.Data, 0o644); err != nil {
+			return err
+		}
+		pushed = res.Data
 	}
+	s.state.Entries[it.Path] = &Entry{Kind: k.Spec().Key, ID: res.ID, Hash: kind.Hash(pushed), Version: res.Version}
+	return s.saveState()
+}
+
+func (s *Syncer) delete(ctx context.Context, it Item) error {
+	if !s.Prune {
+		s.skip(it, "deleted locally; push -prune to delete it in Canvas")
+		return nil
+	}
+	if e := s.state.Entries[it.Path]; e != nil && e.Version != it.remote.Version && !s.Force {
+		s.skip(it, "modified in Canvas since the last sync; push -prune -force to delete it anyway")
+		return nil
+	}
+	s.report("delete", it)
+	if s.DryRun {
+		return nil
+	}
+	if err := it.Target.Kind.Delete(ctx, s.Client, s.CourseID, it.ID); err != nil {
+		return fmt.Errorf("%s: %w", it.Path, err)
+	}
+	delete(s.state.Entries, it.Path)
 	return s.saveState()
 }
 
@@ -333,11 +435,10 @@ func (s *Syncer) pull(ctx context.Context, it Item) error {
 	if s.DryRun {
 		return nil
 	}
-	obj, err := s.Client.Get(ctx, s.collection(it.Kind)+"/"+url.PathEscape(it.ID))
+	data, err := it.Target.Kind.Fetch(ctx, s.Client, s.CourseID, it.ID)
 	if err != nil {
-		return err
+		return fmt.Errorf("%s: %w", it.Path, err)
 	}
-	data := it.Kind.FromRemote(obj).Render()
 	file := s.abs(it.Path)
 	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
 		return err
@@ -346,16 +447,12 @@ func (s *Syncer) pull(ctx context.Context, it Item) error {
 		return err
 	}
 	s.state.Entries[it.Path] = &Entry{
-		Kind:      it.Kind.Name,
-		ID:        it.ID,
-		Hash:      hash(data),
-		UpdatedAt: resource.UpdatedAt(obj),
+		Kind:    it.Target.Kind.Spec().Key,
+		ID:      it.ID,
+		Hash:    kind.Hash(data),
+		Version: it.remote.Version,
 	}
 	return s.saveState()
-}
-
-func (s *Syncer) collection(k resource.Kind) string {
-	return "/courses/" + url.PathEscape(s.CourseID) + "/" + k.Collection
 }
 
 func (s *Syncer) abs(p string) string {
@@ -363,6 +460,7 @@ func (s *Syncer) abs(p string) string {
 }
 
 func (s *Syncer) saveState() error {
+	s.stateDirty = false
 	return s.state.Save(filepath.Join(s.Root, StateFile))
 }
 

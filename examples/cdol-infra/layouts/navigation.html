@@ -1,0 +1,15 @@
+    <div style="padding: 26px 32px 20px 32px;">
+        <h2 style="margin: 0; font-size: 26px; color: #275d38;">Course navigation</h2>
+        <table style="border-collapse: collapse; width: 65%;" cellpadding="10px">
+            <tbody>
+                <tr>
+                    <td style="width: 50%; padding: 10px; text-align: center;"><a style="text-decoration: none;" href="{{ .Course.URL }}/modules"><img style="max-width: 100%; height: auto;" src="{{ file "button-modules" }}" alt="Course modules" width="270" height="81" /></a></td>
+                    <td style="width: 50%; padding: 10px; text-align: center;"><a style="text-decoration: none;" href="{{ page "syllabus" }}"><img style="max-width: 100%; height: auto;" src="{{ file "button-syllabus" }}" alt="Syllabus" width="270" height="81" /></a></td>
+                </tr>
+                <tr>
+                    <td style="width: 50%; padding: 10px; text-align: center;"><a style="text-decoration: none;" href="{{ page "course-resources" }}"><img style="max-width: 100%; height: auto;" src="{{ file "button-resources" }}" alt="Course resources" width="270" height="81" /></a></td>
+                    <td style="width: 50%; padding: 10px; text-align: center;"><a style="text-decoration: none;" href="{{ .Vars.discord }}"><img style="max-width: 100%; height: auto;" src="{{ file "button-discord" }}" alt="Discord" width="270" height="81" /></a></td>
+                </tr>
+            </tbody>
+        </table>
+    </div>

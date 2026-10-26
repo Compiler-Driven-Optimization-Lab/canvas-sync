@@ -37,16 +37,16 @@ content:
 	if c.Canvas.CourseID != "37629" {
 		t.Errorf("course_id = %q", c.Canvas.CourseID)
 	}
-	kinds, err := c.Kinds()
+	targets, err := c.Targets()
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(kinds) != 1 || kinds[0].Name != "assignment" || kinds[0].Dir != "content/assignments" {
-		t.Fatalf("kinds = %+v", kinds)
+	if len(targets) != 1 || targets[0].Kind.Spec().Key != "assignments" || targets[0].Dir != "content/assignments" {
+		t.Fatalf("targets = %+v", targets)
 	}
 	want := []resource.KV{{Key: "points_possible", Value: "10"}, {Key: "published", Value: "false"}}
-	if !reflect.DeepEqual(kinds[0].Defaults, want) {
-		t.Errorf("defaults = %v", kinds[0].Defaults)
+	if got := targets[0].Kind.(resource.Kind).Defaults; !reflect.DeepEqual(got, want) {
+		t.Errorf("defaults = %v", got)
 	}
 	// The package-level kinds must not be modified.
 	if resource.Assignment.Dir != "assignments" || resource.Assignment.Defaults != nil {
@@ -59,8 +59,8 @@ func TestLoadDefaultsToAllKinds(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if kinds, _ := c.Kinds(); len(kinds) != len(resource.Kinds) {
-		t.Errorf("got %d kinds", len(kinds))
+	if targets, _ := c.Targets(); len(targets) != len(Kinds()) {
+		t.Errorf("got %d targets", len(targets))
 	}
 }
 
@@ -73,6 +73,10 @@ func TestLoadErrors(t *testing.T) {
 		"bad default key": {base + "content:\n  pages:\n    defaults:\n      publshed: true\n", "publshed"},
 		"bad default val": {base + "content:\n  pages:\n    defaults:\n      published: maybe\n", "published"},
 		"escaping dir":    {base + "content:\n  pages:\n    dir: ../elsewhere\n", "inside the course"},
+		"shared dir":      {base + "content:\n  pages:\n    dir: x\n  assignments:\n    dir: x\n", "both use x/"},
+		"bad mode":        {base + "content:\n  pages:\n    mode: push\n", "sync or pull"},
+		"quiz defaults":   {base + "content:\n  quizzes:\n    defaults:\n      published: true\n", "take no defaults"},
+		"bad style":       {base + "render:\n  styles:\n    paragraph: x\n", "unknown element"},
 	} {
 		_, err := load(t, tc.yml)
 		if err == nil || !strings.Contains(err.Error(), tc.want) {
@@ -104,7 +108,39 @@ func TestTemplateLoads(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if kinds, _ := c.Kinds(); c.Canvas.CourseID != "37629" || len(kinds) != len(resource.Kinds) {
+	if targets, _ := c.Targets(); c.Canvas.CourseID != "37629" || len(targets) != len(Kinds()) {
 		t.Errorf("config = %+v", c)
+	}
+}
+
+// The example course must load and render, since it doubles as documentation.
+func TestExampleCourseRenders(t *testing.T) {
+	root := filepath.Join("..", "..", "examples", "cdol-infra")
+	c, err := Load(filepath.Join(root, File))
+	if err != nil {
+		t.Fatal(err)
+	}
+	r, err := c.Renderer(root)
+	if err != nil {
+		t.Fatal(err)
+	}
+	src, err := os.ReadFile(filepath.Join(root, "pages", "home-page.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	out, err := r.Render(src)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{
+		"front_page: true\n-->\n",
+		`url('/courses/37629/files/9579876/preview')`,
+		`<li style="max-width: 680px;`,
+		`href="/courses/37629/pages/syllabus"`,
+		"Computing Infrastructure</h2>",
+	} {
+		if !strings.Contains(string(out), want) {
+			t.Errorf("rendered home page lacks %q", want)
+		}
 	}
 }

@@ -64,6 +64,17 @@ func (c *Client) Put(ctx context.Context, path string, body any) (Object, error)
 	return obj, err
 }
 
+func (c *Client) Patch(ctx context.Context, path string, body any) (Object, error) {
+	var obj Object
+	_, err := c.do(ctx, http.MethodPatch, c.url(path), body, &obj)
+	return obj, err
+}
+
+func (c *Client) Delete(ctx context.Context, path string) error {
+	_, err := c.do(ctx, http.MethodDelete, c.url(path), nil, nil)
+	return err
+}
+
 // List fetches every page of a collection endpoint by following the Link
 // header's rel="next" URLs.
 func (c *Client) List(ctx context.Context, path string) ([]Object, error) {
@@ -89,8 +100,10 @@ func (c *Client) List(ctx context.Context, path string) ([]Object, error) {
 	return all, nil
 }
 
+// url resolves an API path such as /api/v1/courses/1/pages. Paths are
+// absolute because Canvas serves New Quizzes under /api/quiz/v1.
 func (c *Client) url(path string) string {
-	return c.BaseURL + "/api/v1" + path
+	return c.BaseURL + path
 }
 
 const maxRetries = 5

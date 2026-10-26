@@ -1,0 +1,87 @@
+// Package kind defines the interface between the syncer and each type of
+// Canvas content it can sync.
+package kind
+
+import (
+	"context"
+	"crypto/sha256"
+	"encoding/hex"
+	"strings"
+	"unicode"
+
+	"cdol-infra-canvas/internal/canvas"
+)
+
+// Kind is one type of Canvas content, stored as one local file per object.
+type Kind interface {
+	Spec() Spec
+	// List returns every object of this kind in the course.
+	List(ctx context.Context, c *canvas.Client, course string) ([]Remote, error)
+	// Fetch returns the local file contents for one object.
+	Fetch(ctx context.Context, c *canvas.Client, course, id string) ([]byte, error)
+	// Push creates the object from local file contents when id is empty,
+	// and updates it otherwise. When a create fails partway, the returned
+	// Pushed carries the new ID so that a retry updates rather than
+	// duplicates it.
+	Push(ctx context.Context, c *canvas.Client, course, id string, data []byte) (Pushed, error)
+	Delete(ctx context.Context, c *canvas.Client, course, id string) error
+	// Check validates local file contents without sending anything and
+	// returns the title used to match untracked files to Canvas objects.
+	Check(data []byte) (title string, err error)
+}
+
+type Spec struct {
+	Key        string // name in .course.yml and the state file, e.g. "pages"
+	Name       string // singular name used in messages
+	Dir        string // default local directory
+	Ext        string // local file extension, including the dot
+	Markdown   bool   // whether .md files are rendered to Ext before pushing
+	ModuleType string // module item type that links to this kind, e.g. "Page"
+}
+
+// Remote is a Canvas object as listed.
+type Remote struct {
+	ID    string
+	Title string
+	Slug  string // suggested filename without extension; also a page's URL
+	// Version changes whenever the object's synced content changes in Canvas.
+	Version string
+}
+
+type Pushed struct {
+	Remote
+	// Data, when non-nil, replaces the local file, for example to record
+	// IDs that Canvas assigned to new quiz items.
+	Data []byte
+}
+
+// Target is a kind as configured for one course.
+type Target struct {
+	Kind     Kind
+	Dir      string
+	PullOnly bool
+}
+
+func Hash(data []byte) string {
+	sum := sha256.Sum256(data)
+	return hex.EncodeToString(sum[:])
+}
+
+func Slugify(s string) string {
+	var b strings.Builder
+	dash := false
+	for _, r := range strings.ToLower(s) {
+		if r < unicode.MaxASCII && (unicode.IsLetter(r) || unicode.IsDigit(r)) {
+			b.WriteRune(r)
+			dash = false
+		} else if !dash && b.Len() > 0 {
+			b.WriteByte('-')
+			dash = true
+		}
+	}
+	slug := strings.TrimSuffix(b.String(), "-")
+	if slug == "" {
+		return "untitled"
+	}
+	return slug
+}

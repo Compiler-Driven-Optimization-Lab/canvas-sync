@@ -50,7 +50,7 @@ func runInit(ctx context.Context, args []string, out io.Writer) error {
 			fmt.Fprintln(out, "CANVAS_TOKEN is not set; not importing existing content")
 		} else {
 			c := canvas.New(baseURL, token)
-			obj, err := c.Get(ctx, "/courses/"+url.PathEscape(courseID))
+			obj, err := c.Get(ctx, "/api/v1/courses/"+url.PathEscape(courseID))
 			if err != nil {
 				fmt.Fprintf(out, "cannot read course %s, not importing existing content: %v\n", courseID, err)
 			} else {
@@ -72,12 +72,12 @@ func runInit(ctx context.Context, args []string, out io.Writer) error {
 	if err != nil {
 		return err
 	}
-	kinds, err := cfg.Kinds()
+	targets, err := cfg.Targets()
 	if err != nil {
 		return err
 	}
-	for _, k := range kinds {
-		if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(k.Dir)), 0o755); err != nil {
+	for _, t := range targets {
+		if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(t.Dir)), 0o755); err != nil {
 			return err
 		}
 	}
@@ -85,10 +85,9 @@ func runInit(ctx context.Context, args []string, out io.Writer) error {
 		return nil
 	}
 
-	s, err := syncer.New(client, courseID, root, out)
+	s, err := syncer.New(client, courseID, root, targets, out)
 	if err != nil {
 		return err
 	}
-	s.Kinds = kinds
 	return s.Pull(ctx, nil)
 }

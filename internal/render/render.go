@@ -1,0 +1,248 @@
+// Package render turns Markdown content files into the HTML files Canvas
+// receives.
+//
+// Canvas strips <style> elements and offers courses no stylesheet, so all
+// styling must be inline. Markdown supplies the prose; the renderer adds a
+// configured style attribute to each element it produces, resolves file:
+// and page: links, and optionally wraps the result in a layout that holds
+// the hand-written Canvas markup (banners, navigation, footers).
+package render
+
+import (
+	"bytes"
+	"errors"
+	"fmt"
+	"os"
+	"path/filepath"
+	"strings"
+	"text/template"
+
+	"github.com/yuin/goldmark"
+	"github.com/yuin/goldmark/extension"
+	gmhtml "github.com/yuin/goldmark/renderer/html"
+	"golang.org/x/net/html"
+	"golang.org/x/net/html/atom"
+
+	"cdol-infra-canvas/internal/resource"
+)
+
+// Config is the render section of .course.yml.
+type Config struct {
+	// Layouts is a directory of text/template files. A file's layout header
+	// names one without its extension; every file there can be used as a
+	// partial with {{ template "name.html" . }}.
+	Layouts string `yaml:"layouts"`
+	// Styles maps an element name (p, li, h2, ...) to the inline style added
+	// to every such element generated from Markdown.
+	Styles map[string]string `yaml:"styles"`
+	// Files maps an alias to a Canvas file URL, used as file:alias in
+	// Markdown links and images and as {{ file "alias" }} in layouts.
+	Files map[string]string `yaml:"files"`
+}
+
+type Course struct {
+	BaseURL, ID string
+}
+
+// URL is the course's address, e.g. https://canvas.example.edu/courses/1.
+func (c Course) URL() string {
+	return c.BaseURL + "/courses/" + c.ID
+}
+
+type Renderer struct {
+	cfg     Config
+	course  Course
+	md      goldmark.Markdown
+	layouts *template.Template // nil without a layouts directory
+}
+
+// Header keys consumed by the renderer rather than sent to Canvas.
+const (
+	layoutKey = "layout"
+	varPrefix = "var."
+)
+
+func New(root string, cfg Config, course Course) (*Renderer, error) {
+	r := &Renderer{
+		cfg:    cfg,
+		course: course,
+		md: goldmark.New(
+			goldmark.WithExtensions(extension.GFM),
+			// Raw HTML passes through so prose can embed Canvas markup.
+			goldmark.WithRendererOptions(gmhtml.WithUnsafe()),
+		),
+	}
+	if cfg.Layouts == "" {
+		return r, nil
+	}
+	dir := filepath.Join(root, filepath.FromSlash(cfg.Layouts))
+	files, err := filepath.Glob(filepath.Join(dir, "*.html"))
+	if err != nil {
+		return nil, err
+	}
+	if len(files) == 0 {
+		if _, err := os.Stat(dir); err != nil {
+			return nil, fmt.Errorf("render.layouts: %w", err)
+		}
+		return r, nil
+	}
+	// text/template rather than html/template: layouts are trusted, and
+	// html/template would rewrite URLs inside the inline styles they rely on.
+	r.layouts, err = template.New("").Option("missingkey=error").Funcs(template.FuncMap{
+		"file": r.file,
+		"page": r.page,
+	}).ParseFiles(files...)
+	if err != nil {
+		return nil, fmt.Errorf("render.layouts: %w", err)
+	}
+	return r, nil
+}
+
+// Page is the data a layout is executed with.
+type Page struct {
+	Title   string
+	Content string            // the rendered Markdown
+	Meta    map[string]string // every header value
+	Vars    map[string]string // var.* header values, without the prefix
+	Course  Course
+}
+
+// Render converts a Markdown file, which has the same <!--canvas header as an
+// HTML file plus optional layout and var.* keys, into an HTML file.
+func (r *Renderer) Render(src []byte) ([]byte, error) {
+	doc, err := resource.Parse(src)
+	if err != nil {
+		return nil, err
+	}
+	page := Page{Meta: map[string]string{}, Vars: map[string]string{}, Course: r.course}
+	var layout string
+	var kept []resource.KV
+	for _, kv := range doc.Meta {
+		page.Meta[kv.Key] = kv.Value
+		switch {
+		case kv.Key == layoutKey:
+			layout = kv.Value
+		case strings.HasPrefix(kv.Key, varPrefix):
+			page.Vars[strings.TrimPrefix(kv.Key, varPrefix)] = kv.Value
+		default:
+			kept = append(kept, kv)
+		}
+	}
+	page.Title = page.Meta["title"]
+
+	var md bytes.Buffer
+	if err := r.md.Convert([]byte(doc.Body), &md); err != nil {
+		return nil, err
+	}
+	if page.Content, err = r.decorate(md.String()); err != nil {
+		return nil, err
+	}
+
+	body := page.Content
+	if layout != "" {
+		if r.layouts == nil || r.layouts.Lookup(layout+".html") == nil {
+			return nil, fmt.Errorf("unknown layout %q", layout)
+		}
+		var out bytes.Buffer
+		if err := r.layouts.ExecuteTemplate(&out, layout+".html", page); err != nil {
+			return nil, err
+		}
+		body = out.String()
+	}
+	return resource.Doc{Meta: kept, Body: body}.Render(), nil
+}
+
+// decorate adds configured inline styles and resolves file: and page: URLs
+// in HTML generated from Markdown.
+func (r *Renderer) decorate(fragment string) (string, error) {
+	context := &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body}
+	nodes, err := html.ParseFragment(strings.NewReader(fragment), context)
+	if err != nil {
+		return "", err
+	}
+	var walkErr error
+	var walk func(n *html.Node)
+	walk = func(n *html.Node) {
+		if n.Type == html.ElementNode {
+			if err := r.decorateElement(n); err != nil && walkErr == nil {
+				walkErr = err
+			}
+		}
+		for c := n.FirstChild; c != nil; c = c.NextSibling {
+			walk(c)
+		}
+	}
+	var out strings.Builder
+	for _, n := range nodes {
+		walk(n)
+		if err := html.Render(&out, n); err != nil {
+			return "", err
+		}
+	}
+	return out.String(), walkErr
+}
+
+func (r *Renderer) decorateElement(n *html.Node) error {
+	style, hasStyle := r.cfg.Styles[n.Data]
+	for i := range n.Attr {
+		a := &n.Attr[i]
+		switch a.Key {
+		case "href", "src":
+			v, err := r.resolve(a.Val)
+			if err != nil {
+				return err
+			}
+			a.Val = v
+		case "style":
+			// A style written in the Markdown's own HTML wins over the default.
+			if hasStyle {
+				a.Val = joinStyles(style, a.Val)
+				hasStyle = false
+			}
+		}
+	}
+	if hasStyle {
+		n.Attr = append(n.Attr, html.Attribute{Key: "style", Val: style})
+	}
+	return nil
+}
+
+func (r *Renderer) resolve(v string) (string, error) {
+	switch {
+	case strings.HasPrefix(v, "file:"):
+		return r.file(strings.TrimPrefix(v, "file:"))
+	case strings.HasPrefix(v, "page:"):
+		return r.page(strings.TrimPrefix(v, "page:")), nil
+	}
+	return v, nil
+}
+
+func (r *Renderer) file(alias string) (string, error) {
+	u, ok := r.cfg.Files[alias]
+	if !ok {
+		return "", fmt.Errorf("unknown file alias %q (add it under render.files)", alias)
+	}
+	return u, nil
+}
+
+func (r *Renderer) page(slug string) string {
+	return "/courses/" + r.course.ID + "/pages/" + slug
+}
+
+func joinStyles(base, override string) string {
+	base = strings.TrimSpace(base)
+	if base != "" && !strings.HasSuffix(base, ";") {
+		base += ";"
+	}
+	return strings.TrimSpace(base + " " + override)
+}
+
+// Validate checks Styles keys, which are element names.
+func (c Config) Validate() error {
+	for tag := range c.Styles {
+		if atom.Lookup([]byte(tag)) == 0 {
+			return errors.New("render.styles: unknown element " + tag)
+		}
+	}
+	return nil
+}

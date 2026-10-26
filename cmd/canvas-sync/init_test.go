@@ -24,9 +24,11 @@ func fakeCourse(t *testing.T) *httptest.Server {
 	mux.HandleFunc("/api/v1/courses/7/pages/5", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"page_id": 5, "url": "welcome", "title": "Welcome", "published": true, "body": "<p>hi</p>", "updated_at": "t1"}`)
 	})
-	mux.HandleFunc("/api/v1/courses/7/assignments", func(w http.ResponseWriter, r *http.Request) {
-		fmt.Fprint(w, `[]`)
-	})
+	for _, empty := range []string{"/api/v1/courses/7/assignments", "/api/v1/courses/7/discussion_topics", "/api/v1/courses/7/quizzes", "/api/quiz/v1/courses/7/quizzes"} {
+		mux.HandleFunc(empty, func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, `[]`)
+		})
+	}
 	srv := httptest.NewServer(mux)
 	t.Cleanup(srv.Close)
 	return srv
