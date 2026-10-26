@@ -111,3 +111,20 @@ type Index interface {
 type Linker interface {
 	Link(Index)
 }
+
+// Renderer renders Markdown with the course's settings (see package render).
+type Renderer interface {
+	// Render converts a Markdown page into the HTML file it stands for.
+	Render(src []byte) ([]byte, error)
+	// Fragment converts Markdown text to HTML, resolving file: and page:
+	// links but adding no styles.
+	Fragment(markdown string) (string, error)
+	// Template executes a header value as a template over the course vars.
+	Template(name, text string) (string, error)
+}
+
+// Compiler is implemented by kinds whose Markdown sources compile to their
+// own file format rather than to an HTML page.
+type Compiler interface {
+	Compile(src []byte, r Renderer) ([]byte, error)
+}

@@ -14,10 +14,15 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"html"
+	"maps"
 	"math"
 	"net/url"
 	"reflect"
 	"regexp"
+	"slices"
+	"sort"
+	"strings"
 	"sync"
 
 	"go.yaml.in/yaml/v3"
@@ -109,7 +114,7 @@ func (k *Kind) load(ctx context.Context, c *canvas.Client, course string, q canv
 		return kind.Remote{}, nil, err
 	}
 	f := fromRemote(q, items)
-	data, err := render(f)
+	data, err := Render(f)
 	if err != nil {
 		return kind.Remote{}, nil, err
 	}
@@ -120,7 +125,7 @@ func (k *Kind) load(ctx context.Context, c *canvas.Client, course string, q canv
 }
 
 func (k *Kind) Push(ctx context.Context, c *canvas.Client, course, id string, data []byte) (kind.Pushed, error) {
-	f, err := parse(data)
+	f, err := Parse(data)
 	if err != nil {
 		return kind.Pushed{}, err
 	}
@@ -134,9 +139,10 @@ func (k *Kind) Push(ctx context.Context, c *canvas.Client, course, id string, da
 	} else if _, err := c.Patch(ctx, quizPath(course, id), body); err != nil {
 		return kind.Pushed{}, err
 	}
-	if err := syncItems(ctx, c, course, id, f.Items); err != nil {
+	warnings, err := syncItems(ctx, c, course, id, f.Items)
+	if err != nil {
 		// The quiz exists now, so report its ID for a retry to update it.
-		return kind.Pushed{Remote: kind.Remote{ID: id}}, err
+		return kind.Pushed{Remote: kind.Remote{ID: id}, Warnings: warnings}, err
 	}
 
 	// The quiz API does not change publication, so do it through the quiz's
@@ -159,20 +165,26 @@ func (k *Kind) Push(ctx context.Context, c *canvas.Client, course, id string, da
 	if err != nil {
 		return kind.Pushed{}, err
 	}
-	return kind.Pushed{Remote: r, Data: rendered}, nil
+	return kind.Pushed{Remote: r, Data: rendered, Warnings: warnings}, nil
 }
 
 // syncItems makes the quiz's items match local, matching them by ID.
-func syncItems(ctx context.Context, c *canvas.Client, course, quiz string, local []Item) error {
+// Stimuli and bank entries cannot be changed through the API; a stimulus
+// whose text differs from Canvas's is reported in the warnings.
+func syncItems(ctx context.Context, c *canvas.Client, course, quiz string, local []Item) ([]string, error) {
+	var warnings []string
 	remoteItems, err := c.List(ctx, quizPath(course, quiz)+"/items")
 	if err != nil {
-		return err
+		return nil, err
 	}
 	remote := map[string]Item{}
+	var ordered []Item
 	for _, r := range remoteItems {
 		it := itemFromRemote(r)
 		remote[it.ID] = it
+		ordered = append(ordered, it)
 	}
+	local = match(local, ordered)
 
 	itemsPath := quizPath(course, quiz) + "/items"
 	keep := map[string]bool{}
@@ -182,30 +194,270 @@ func syncItems(ctx context.Context, c *canvas.Client, course, quiz string, local
 		}
 		if it.ID == "" {
 			if _, err := c.Post(ctx, itemsPath, itemPayload(it)); err != nil {
-				return fmt.Errorf("creating item %d: %w", i+1, err)
+				return warnings, fmt.Errorf("creating item %d: %w", i+1, err)
 			}
 			continue
 		}
 		r, ok := remote[it.ID]
 		if !ok {
-			return fmt.Errorf("item %s is not in the quiz in Canvas; remove its id to create it", it.ID)
+			return warnings, fmt.Errorf("item %s is not in the quiz in Canvas; remove its id to create it", it.ID)
 		}
 		keep[it.ID] = true
-		if it.EntryType == "BankEntry" || reflect.DeepEqual(normalize(toAny(it)), normalize(toAny(r))) {
+		switch {
+		case it.EntryType == "Stimulus":
+			if plainText(text(it)) != plainText(text(r)) {
+				warnings = append(warnings, fmt.Sprintf("stimulus %s cannot be changed through the API; edit it in Canvas and pull", it.ID))
+			}
+			continue
+		case it.EntryType == "BankEntry", reflect.DeepEqual(normalize(toAny(it)), normalize(toAny(r))):
 			continue
 		}
 		if _, err := c.Patch(ctx, itemsPath+"/"+url.PathEscape(it.ID), itemPayload(it)); err != nil {
-			return fmt.Errorf("updating item %s: %w", it.ID, err)
+			return warnings, fmt.Errorf("updating item %s: %w", it.ID, err)
 		}
 	}
 	for id := range remote {
 		if !keep[id] {
 			if err := c.Delete(ctx, itemsPath+"/"+url.PathEscape(id)); err != nil {
-				return fmt.Errorf("deleting item %s: %w", id, err)
+				return warnings, fmt.Errorf("deleting item %s: %w", id, err)
 			}
 		}
 	}
-	return nil
+	return warnings, nil
+}
+
+// text is an item's question or passage text.
+func text(it Item) string {
+	if s, ok := it.Entry["item_body"].(string); ok {
+		return s
+	}
+	s, _ := it.Entry["body"].(string)
+	return s
+}
+
+var tagRe = regexp.MustCompile(`<[^>]*>`)
+
+// plainText is HTML's text with markup and spacing dropped, to tell an edit
+// from a difference in formatting.
+func plainText(s string) string {
+	s = html.UnescapeString(tagRe.ReplaceAllString(s, " "))
+	return strings.Join(strings.Fields(strings.ReplaceAll(s, "\u00a0", " ")), " ")
+}
+
+// match gives items without an ID, such as those compiled from a text quiz,
+// the ID of a remote item that no local item claims: first one with the
+// same content (titles aside), then, like a diff, one of the same type
+// between the remote items its matched neighbours have, then any of the
+// same type. A matched item takes over the remote item's choice and blank
+// IDs, so unchanged questions are left alone and edited ones are updated
+// in place, keeping students' responses attached.
+func match(local, remote []Item) []Item {
+	local = slices.Clone(local)
+	claimed := map[string]bool{}
+	for _, it := range local {
+		if it.ID != "" {
+			claimed[it.ID] = true
+		}
+	}
+	free := func(r Item) bool { return !claimed[r.ID] }
+	take := func(i int, r Item) {
+		local[i] = adoptIDs(local[i], r)
+		claimed[r.ID] = true
+	}
+
+	for i, it := range local {
+		if it.ID != "" {
+			continue
+		}
+		fp := fingerprint(it)
+		for _, r := range remote {
+			if free(r) && fingerprint(r) == fp {
+				take(i, r)
+				break
+			}
+		}
+	}
+	at := map[string]int{} // remote ID -> index
+	for j, r := range remote {
+		at[r.ID] = j
+	}
+	// Each run of unmatched local items sits between matched neighbours;
+	// pair it with the free remote items between theirs, most alike first.
+	for i := 0; i < len(local); {
+		if local[i].ID != "" {
+			i++
+			continue
+		}
+		start := i
+		for i < len(local) && local[i].ID == "" {
+			i++
+		}
+		lo, hi := -1, len(remote)
+		for k := start - 1; k >= 0; k-- {
+			if j, ok := at[local[k].ID]; ok {
+				lo = j
+				break
+			}
+		}
+		for k := i; k < len(local); k++ {
+			if j, ok := at[local[k].ID]; ok {
+				hi = j
+				break
+			}
+		}
+		type pair struct {
+			l, r  int
+			score float64
+		}
+		var pairs []pair
+		for l := start; l < i; l++ {
+			for r := lo + 1; r < hi && r < len(remote); r++ {
+				if free(remote[r]) && sameType(local[l], remote[r]) {
+					pairs = append(pairs, pair{l, r, resemblance(local[l], remote[r])})
+				}
+			}
+		}
+		sort.SliceStable(pairs, func(a, b int) bool { return pairs[a].score > pairs[b].score })
+		for _, p := range pairs {
+			if local[p.l].ID == "" && free(remote[p.r]) {
+				take(p.l, remote[p.r])
+			}
+		}
+	}
+	for i, it := range local {
+		if it.ID != "" {
+			continue
+		}
+		for _, r := range remote {
+			if free(r) && sameType(it, r) {
+				take(i, r)
+				break
+			}
+		}
+	}
+	return local
+}
+
+// resemblance scores how likely b is a's question before an edit. An edit
+// usually changes the text or the answers but not both, so either being
+// unchanged counts for most; text similarity breaks ties.
+func resemblance(a, b Item) float64 {
+	body := text
+	answers := func(it Item) string {
+		it.Entry = maps.Clone(it.Entry)
+		delete(it.Entry, "item_body")
+		delete(it.Entry, "body")
+		return fingerprint(it)
+	}
+	score := similarity(body(a), body(b))
+	if body(a) == body(b) {
+		score += 2
+	}
+	if answers(a) == answers(b) {
+		score += 2
+	}
+	return score
+}
+
+// similarity is the Dice coefficient of two strings' character bigrams.
+func similarity(a, b string) float64 {
+	grams := func(s string) map[string]int {
+		s = " " + s + " " // so that short strings have bigrams too
+		m := map[string]int{}
+		for i := 0; i+1 < len(s); i++ {
+			m[s[i:i+2]]++
+		}
+		return m
+	}
+	ga, gb := grams(a), grams(b)
+	shared, total := 0, 0
+	for g, n := range ga {
+		shared += min(n, gb[g])
+		total += n
+	}
+	for _, n := range gb {
+		total += n
+	}
+	if total == 0 {
+		return 1
+	}
+	return 2 * float64(shared) / float64(total)
+}
+
+func sameType(a, b Item) bool {
+	return a.EntryType == b.EntryType && a.Entry["interaction_type_slug"] == b.Entry["interaction_type_slug"]
+}
+
+// fingerprint is an item's content with its IDs, position and title
+// masked.
+func fingerprint(it Item) string {
+	it.ID, it.Position = "", 0
+	it.Entry = maps.Clone(it.Entry)
+	delete(it.Entry, "title")
+	data, _ := json.Marshal(normalize(toAny(it)))
+	text := string(data)
+	for i, id := range structuralIDs(it.Entry) {
+		text = strings.ReplaceAll(text, id, fmt.Sprintf("#%d", i))
+	}
+	return text
+}
+
+// adoptIDs gives local the remote item's ID and replaces the choice, blank
+// and answer IDs in local's entry with remote's, pairing them in order.
+func adoptIDs(local, remote Item) Item {
+	local.ID = remote.ID
+	if !sameType(local, remote) {
+		return local
+	}
+	ours, theirs := structuralIDs(local.Entry), structuralIDs(remote.Entry)
+	data, err := json.Marshal(local.Entry)
+	if err != nil {
+		return local
+	}
+	text := string(data)
+	for i, id := range ours {
+		if i < len(theirs) {
+			text = strings.ReplaceAll(text, id, theirs[i])
+		}
+	}
+	var entry map[string]any
+	if json.Unmarshal([]byte(text), &entry) == nil {
+		local.Entry = entry
+	}
+	return local
+}
+
+// structuralIDs lists the IDs an item's parts are referred to by: choices,
+// blanks, dropdown choices and numeric answers, in order.
+func structuralIDs(entry map[string]any) []string {
+	var ids []string
+	add := func(v any) {
+		m, _ := v.(map[string]any)
+		if id, ok := m["id"].(string); ok && id != "" && !slices.Contains(ids, id) {
+			ids = append(ids, id)
+		}
+	}
+	data, _ := entry["interaction_data"].(map[string]any)
+	choices, _ := data["choices"].([]any)
+	for _, c := range choices {
+		add(c)
+	}
+	blanks, _ := data["blanks"].([]any)
+	for _, b := range blanks {
+		add(b)
+		bm, _ := b.(map[string]any)
+		bc, _ := bm["choices"].([]any)
+		for _, c := range bc {
+			add(c)
+		}
+	}
+	scoring, _ := entry["scoring_data"].(map[string]any)
+	if values, ok := scoring["value"].([]any); ok {
+		for _, v := range values {
+			add(v)
+		}
+	}
+	return ids
 }
 
 func (k *Kind) Delete(ctx context.Context, c *canvas.Client, course, id string) error {
@@ -213,7 +465,7 @@ func (k *Kind) Delete(ctx context.Context, c *canvas.Client, course, id string) 
 }
 
 func (k *Kind) Check(data []byte) (string, error) {
-	f, err := parse(data)
+	f, err := Parse(data)
 	if err != nil {
 		return "", err
 	}
@@ -228,7 +480,8 @@ func quizPath(course, id string) string {
 	return p
 }
 
-func parse(data []byte) (File, error) {
+// Parse reads a quiz file.
+func Parse(data []byte) (File, error) {
 	var f File
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
@@ -256,7 +509,8 @@ func parse(data []byte) (File, error) {
 	return f, nil
 }
 
-func render(f File) ([]byte, error) {
+// Render writes a quiz file.
+func Render(f File) ([]byte, error) {
 	var b bytes.Buffer
 	enc := yaml.NewEncoder(&b)
 	enc.SetIndent(2)

@@ -324,6 +324,9 @@ func TestPullOnlyTargetsAreNeverPushed(t *testing.T) {
 
 type upperRenderer struct{}
 
+func (upperRenderer) Fragment(md string) (string, error)      { return md, nil }
+func (upperRenderer) Template(_, text string) (string, error) { return text, nil }
+
 // Render stands in for Markdown: it upper-cases the body of a header file.
 func (upperRenderer) Render(src []byte) ([]byte, error) {
 	d, err := resource.Parse(src)

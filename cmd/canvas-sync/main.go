@@ -29,6 +29,7 @@ commands:
   pull     write Canvas changes into local files
   push     upload local changes to Canvas
   dupes    report Canvas objects that share a title, and which copy to keep
+  quiz     build, convert, check and export text quizzes (canvas-sync quiz)
 
 flags (before paths):
   -n, -dry-run  show what would happen without changing anything
@@ -57,6 +58,9 @@ func run(ctx context.Context, args []string) error {
 	cmd, args := args[0], args[1:]
 	if cmd == "init" {
 		return runInit(ctx, args, os.Stdout)
+	}
+	if cmd == "quiz" {
+		return runQuiz(args, os.Stdout)
 	}
 	if cmd != "status" && cmd != "pull" && cmd != "push" && cmd != "dupes" {
 		return fmt.Errorf("unknown command %q (try canvas-sync help)", cmd)

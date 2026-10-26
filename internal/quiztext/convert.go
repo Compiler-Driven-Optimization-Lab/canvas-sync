@@ -1,0 +1,455 @@
+package quiztext
+
+import (
+	"bytes"
+	"fmt"
+	"regexp"
+	"sort"
+	"strconv"
+	"strings"
+
+	"go.yaml.in/yaml/v3"
+
+	"cdol-infra-canvas/internal/newquiz"
+)
+
+// Convert writes a New Quizzes file as a text quiz. Questions the format
+// cannot express, stimuli and bank entries become ```item blocks, so nothing
+// is lost; the result compiles back to the same quiz content.
+func Convert(f newquiz.File) ([]byte, error) {
+	var b strings.Builder
+	front := map[string]any{"title": f.Title, "published": f.Published, "points_possible": f.PointsPossible}
+	for k, v := range map[string]string{"grading_type": f.GradingType, "assignment_group_id": f.AssignmentGroupID, "due_at": f.DueAt, "unlock_at": f.UnlockAt, "lock_at": f.LockAt} {
+		if v != "" {
+			front[k] = v
+		}
+	}
+	fm, err := yaml.Marshal(front)
+	if err != nil {
+		return nil, err
+	}
+	b.WriteString("---\n" + string(fm) + "---\n")
+	if f.Instructions != "" {
+		writeBlock(&b, "Quiz description:", toMarkdown(f.Instructions))
+	}
+	// Only options that are on are written: an absent option leaves the
+	// quiz's setting as it is in Canvas.
+	rv, _ := f.Settings["result_view_settings"].(map[string]any)
+	for _, o := range []struct {
+		line string
+		on   bool
+	}{
+		{"Shuffle answers: true", f.Settings["shuffle_answers"] == true},
+		{"Show correct answers: true", rv["display_item_correct_answer"] == true},
+		{"One question at a time: true", f.Settings["one_at_a_time_type"] == "question"},
+		{"Can't go back: true", f.Settings["allow_backtracking"] == false},
+	} {
+		if o.on {
+			b.WriteString(o.line + "\n")
+		}
+	}
+
+	items := append([]newquiz.Item(nil), f.Items...)
+	sort.SliceStable(items, func(i, j int) bool { return items[i].Position < items[j].Position })
+	n := 0
+	for _, it := range items {
+		b.WriteString("\n")
+		if it.EntryType == "Item" {
+			n++ // number questions only
+		}
+		if text, ok := convertItem(it, n); ok {
+			b.WriteString(text)
+			continue
+		}
+		data, err := yaml.Marshal(it)
+		if err != nil {
+			return nil, err
+		}
+		b.WriteString("```item\n" + string(data) + "```\n")
+	}
+	return []byte(b.String()), nil
+}
+
+// writeBlock writes marker then text, indenting continuation lines to the
+// text's start as text2qti requires.
+func writeBlock(b *strings.Builder, marker, text string) {
+	if len(marker) < 3 {
+		marker += strings.Repeat(" ", 3-len(marker))
+	}
+	marker += " "
+	pad := strings.Repeat(" ", len(marker))
+	lines := strings.Split(text, "\n")
+	b.WriteString(marker + lines[0] + "\n")
+	for _, l := range lines[1:] {
+		if l == "" {
+			b.WriteString("\n")
+		} else {
+			b.WriteString(pad + l + "\n")
+		}
+	}
+}
+
+var (
+	blankSpanRe = regexp.MustCompile(`<span id="blank_([0-9a-f-]+)"></span>`)
+	// defaultTitleRe matches the titles Canvas gives untitled questions.
+	defaultTitleRe = regexp.MustCompile(`^Question \d*$`)
+)
+
+func convertItem(it newquiz.Item, n int) (string, bool) {
+	e := it.Entry
+	if it.EntryType == "Stimulus" && e != nil {
+		return stimulusText(it)
+	}
+	if it.EntryType != "Item" || e == nil {
+		return "", false
+	}
+	slug, _ := e["interaction_type_slug"].(string)
+	body, _ := e["item_body"].(string)
+	var b strings.Builder
+	if title, _ := e["title"].(string); title != "" && !defaultTitleRe.MatchString(title) && title != defaultTitle(toMarkdown(body)) {
+		if strings.Contains(title, "\n") {
+			return "", false
+		}
+		b.WriteString("Title: " + title + "\n")
+	}
+	b.WriteString("Points: " + strconv.FormatFloat(it.PointsPossible, 'f', -1, 64) + "\n")
+
+	feedback, _ := e["feedback"].(map[string]any)
+	answerFeedback, _ := e["answer_feedback"].(map[string]any)
+	data, _ := e["interaction_data"].(map[string]any)
+	scoring, _ := e["scoring_data"].(map[string]any)
+	question := func(text string) { writeBlock(&b, strconv.Itoa(n)+".", text) }
+
+	switch slug {
+	case "choice", "multi-answer":
+		choices, _ := data["choices"].([]any)
+		correct := map[string]bool{}
+		switch v := scoring["value"].(type) {
+		case string:
+			correct[v] = true
+		case []any:
+			for _, id := range v {
+				correct[fmt.Sprint(id)] = true
+			}
+		}
+		question(toMarkdown(body))
+		writeFeedback(&b, "...", feedback["neutral"])
+		for i, c := range choices {
+			cm, _ := c.(map[string]any)
+			id, _ := cm["id"].(string)
+			text := toMarkdown(fmt.Sprint(cm["item_body"]))
+			letter := string(rune('a' + i%26))
+			marker := letter + ")"
+			if slug == "choice" && correct[id] {
+				marker = "*" + marker
+			}
+			if slug == "multi-answer" {
+				marker = "[ ]"
+				if correct[id] {
+					marker = "[*]"
+				}
+			}
+			writeBlock(&b, marker, text)
+			writeFeedback(&b, "...", answerFeedback[id])
+		}
+	case "true-false":
+		answer, ok := scoring["value"].(bool)
+		if !ok {
+			return "", false
+		}
+		question(toMarkdown(body))
+		writeFeedback(&b, "...", feedback["neutral"])
+		if answer {
+			b.WriteString("*a) True\nb)  False\n")
+		} else {
+			b.WriteString("a)  True\n*b) False\n")
+		}
+	case "numeric":
+		values, _ := scoring["value"].([]any)
+		var lines []string
+		for _, value := range values {
+			v, _ := value.(map[string]any)
+			line, ok := numericLine(v)
+			if !ok {
+				return "", false
+			}
+			lines = append(lines, line)
+		}
+		if len(lines) == 0 {
+			return "", false
+		}
+		question(toMarkdown(body))
+		writeFeedback(&b, "...", feedback["neutral"])
+		for _, line := range lines {
+			b.WriteString("=   " + line + "\n")
+		}
+	case "essay":
+		question(toMarkdown(body))
+		writeFeedback(&b, "...", feedback["neutral"])
+		b.WriteString("____\n")
+		if s, _ := scoring["value"].(string); s != "" {
+			writeBlock(&b, "!", s)
+		}
+	case "file-upload":
+		props, _ := e["properties"].(map[string]any)
+		question(toMarkdown(body))
+		writeFeedback(&b, "...", feedback["neutral"])
+		types, _ := props["allowed_types"].(string)
+		if restricted, _ := props["restrict_types"].(bool); restricted && types != "" {
+			b.WriteString("^^^^ " + strings.ReplaceAll(types, ",", ", ") + "\n")
+		} else {
+			b.WriteString("^^^^\n")
+		}
+	case "rich-fill-blank":
+		if text, answers, ok := shortAnswer(body, scoring); ok {
+			question(text)
+			writeFeedback(&b, "...", feedback["neutral"])
+			for _, a := range answers {
+				b.WriteString("*   " + a + "\n")
+			}
+			break
+		}
+		text, ok := blanksText(body, data, scoring)
+		if !ok {
+			return "", false
+		}
+		question(text)
+		writeFeedback(&b, "...", feedback["neutral"])
+	case "formula":
+		v, _ := scoring["value"].(map[string]any)
+		lines, ok := formulaLines(v)
+		if !ok {
+			return "", false
+		}
+		vars, _ := v["variables"].([]any)
+		for _, vv := range vars {
+			name := fmt.Sprint(vv.(map[string]any)["name"])
+			body = strings.ReplaceAll(body, "`"+name+"`", "<code>"+name+"</code>")
+		}
+		question(toMarkdown(body))
+		writeFeedback(&b, "...", feedback["neutral"])
+		b.WriteString(lines)
+	default:
+		return "", false
+	}
+	writeFeedback(&b, "+", feedback["correct"])
+	writeFeedback(&b, "-", feedback["incorrect"])
+	return b.String(), true
+}
+
+// stimulusText writes an existing stimulus as a text region with its Id:.
+func stimulusText(it newquiz.Item) (string, bool) {
+	e := it.Entry
+	if it.ID == "" || e["orientation"] != "top" || e["passage"] != true || e["source_url"] != "" || e["instructions"] != "" {
+		return "", false
+	}
+	title, _ := e["title"].(string)
+	body, _ := e["body"].(string)
+	if strings.Contains(title, "\n") {
+		return "", false
+	}
+	var b strings.Builder
+	b.WriteString("Id: " + it.ID + "\n")
+	if title != "" {
+		b.WriteString("Text title: " + title + "\n")
+	}
+	writeBlock(&b, "Text:", toMarkdown(body))
+	return b.String(), true
+}
+
+func writeFeedback(b *strings.Builder, marker string, v any) {
+	if s, _ := v.(string); s != "" {
+		writeBlock(b, marker, toMarkdown(s))
+	}
+}
+
+func numericLine(v map[string]any) (string, bool) {
+	s := func(k string) string { return fmt.Sprint(v[k]) }
+	switch v["type"] {
+	case "exactResponse":
+		return s("value"), true
+	case "marginOfError":
+		if v["margin_type"] == "percent" {
+			return s("value") + " +- " + s("margin") + "%", true
+		}
+		return s("value") + " +- " + s("margin"), true
+	case "withinARange":
+		return "[" + s("start") + ", " + s("end") + "]", true
+	case "preciseResponse":
+		kind := map[any]string{"significantDigits": "sig", "decimalPlaces": "dp"}[v["precision_type"]]
+		if kind == "" {
+			return "", false
+		}
+		return s("value") + " " + kind + " " + s("precision"), true
+	}
+	return "", false
+}
+
+// blanksText writes a fill-in-the-blank body with [[...]] in place of each
+// blank, or reports false when a blank has no text form.
+func blanksText(body string, data, scoring map[string]any) (string, bool) {
+	blanks, _ := data["blanks"].([]any)
+	scores, _ := scoring["value"].([]any)
+	choicesByBlank := map[string][]any{}
+	for _, bl := range blanks {
+		bm, _ := bl.(map[string]any)
+		cs, _ := bm["choices"].([]any)
+		choicesByBlank[fmt.Sprint(bm["id"])] = cs
+	}
+	specs := map[string]string{}
+	for _, sc := range scores {
+		sm, _ := sc.(map[string]any)
+		id := fmt.Sprint(sm["id"])
+		sd, _ := sm["scoring_data"].(map[string]any)
+		value := fmt.Sprint(sd["value"])
+		if strings.Contains(value, "]]") {
+			return "", false
+		}
+		switch sm["scoring_algorithm"] {
+		case "TextEquivalence":
+			if strings.Contains(value, ":") {
+				return "", false // would read as a prefix
+			}
+			specs[id] = value
+		case "TextCloseEnough":
+			if sd["ignore_case"] != true {
+				return "", false
+			}
+			specs[id] = fmt.Sprintf("~%v: %s", sd["edit_distance"], value)
+		case "TextContainsAnswer":
+			specs[id] = "contains: " + value
+		case "TextRegex":
+			specs[id] = "regex: " + value
+		case "Equivalence":
+			var parts []string
+			for _, c := range choicesByBlank[id] {
+				cm, _ := c.(map[string]any)
+				text := fmt.Sprint(cm["item_body"])
+				if strings.ContainsAny(text, "|]") {
+					return "", false
+				}
+				if fmt.Sprint(cm["id"]) == value {
+					text = "*" + text
+				}
+				parts = append(parts, text)
+			}
+			specs[id] = "select: " + strings.Join(parts, " | ")
+		default:
+			return "", false
+		}
+	}
+	ok := true
+	marked := blankSpanRe.ReplaceAllStringFunc(body, func(m string) string {
+		id := blankSpanRe.FindStringSubmatch(m)[1]
+		if _, found := specs[id]; !found {
+			ok = false
+		}
+		return "QZXBLANK" + id + "X"
+	})
+	if !ok || len(specs) != len(blankSpanRe.FindAllString(body, -1)) {
+		return "", false
+	}
+	text := toMarkdown(marked)
+	for id, spec := range specs {
+		text = strings.ReplaceAll(text, "QZXBLANK"+id+"X", "[["+spec+"]]")
+	}
+	return text, true
+}
+
+var (
+	trailingBlankRe = regexp.MustCompile(`\n<p><span id="blank_([0-9a-f-]+)"></span></p>$`)
+	alternativesRe  = regexp.MustCompile(`^\^\\s\*\(\?:(.*)\)\\s\*\$$`)
+)
+
+// shortAnswer recognizes a text2qti short answer as Build compiles it: one
+// blank in a final paragraph, matched exactly or by a list of alternatives.
+func shortAnswer(body string, scoring map[string]any) (string, []string, bool) {
+	m := trailingBlankRe.FindStringSubmatch(body)
+	scores, _ := scoring["value"].([]any)
+	if m == nil || len(scores) != 1 || strings.Count(body, "blank_") != 1 {
+		return "", nil, false
+	}
+	sm, _ := scores[0].(map[string]any)
+	sd, _ := sm["scoring_data"].(map[string]any)
+	value := fmt.Sprint(sd["value"])
+	var answers []string
+	switch sm["scoring_algorithm"] {
+	case "TextEquivalence":
+		answers = []string{value}
+	case "TextRegex":
+		alts := alternativesRe.FindStringSubmatch(value)
+		if alts == nil {
+			return "", nil, false
+		}
+		for _, a := range splitUnescaped(alts[1], '|') {
+			plain := unquoteMeta(a)
+			if regexp.QuoteMeta(plain) != a {
+				return "", nil, false // a real pattern, not a quoted answer
+			}
+			answers = append(answers, plain)
+		}
+	default:
+		return "", nil, false
+	}
+	for _, a := range answers {
+		if strings.Contains(a, "\n") {
+			return "", nil, false
+		}
+	}
+	return toMarkdown(strings.TrimSuffix(body, m[0])), answers, true
+}
+
+func splitUnescaped(s string, sep byte) []string {
+	var parts []string
+	start := 0
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case sep:
+			parts = append(parts, s[start:i])
+			start = i + 1
+		}
+	}
+	return append(parts, s[start:])
+}
+
+func unquoteMeta(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			i++
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+func formulaLines(v map[string]any) (string, bool) {
+	var b bytes.Buffer
+	b.WriteString("Formula: " + fmt.Sprint(v["formula"]) + "\n")
+	vars, _ := v["variables"].([]any)
+	for _, vv := range vars {
+		m, _ := vv.(map[string]any)
+		fmt.Fprintf(&b, "Var: %v [%v, %v] %v\n", m["name"], m["min"], m["max"], m["precision"])
+	}
+	answers := "Answers: " + fmt.Sprint(v["answer_count"])
+	numeric, _ := v["numeric"].(map[string]any)
+	switch numeric["type"] {
+	case "exactResponse", nil:
+	case "marginOfError":
+		answers += " +- " + fmt.Sprint(numeric["margin"])
+		if numeric["margin_type"] == "percent" {
+			answers += "%"
+		}
+	default:
+		return "", false
+	}
+	if v["scientific_notation"] == true {
+		answers += " sci"
+	}
+	b.WriteString(answers + "\n")
+	return b.String(), true
+}
+
+var uuidRe = regexp.MustCompile(`[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}`)

@@ -106,3 +106,17 @@ func TestRenderErrors(t *testing.T) {
 		t.Errorf("Validate err = %v", err)
 	}
 }
+
+func TestFragmentResolvesLinksWithoutStyles(t *testing.T) {
+	r := newRenderer(t, nil)
+	got, err := r.Fragment("See [the syllabus](page:syllabus) and `code`.")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := `<p>See <a href="/courses/1/pages/syllabus">the syllabus</a> and <code>code</code>.</p>`; got != want {
+		t.Errorf("got %s", got)
+	}
+	if v, err := r.Template("due_at", "{{ .Vars.term_end }}"); err != nil || v != "2026-12-10T23:59:00-07:00" {
+		t.Errorf("Template = %q, %v", v, err)
+	}
+}

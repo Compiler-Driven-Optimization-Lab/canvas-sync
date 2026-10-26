@@ -151,7 +151,7 @@ func (r *Renderer) Render(src []byte) ([]byte, error) {
 	if err := r.md.Convert([]byte(doc.Body), &md); err != nil {
 		return nil, err
 	}
-	if page.Content, err = r.decorate(md.String()); err != nil {
+	if page.Content, err = r.decorate(md.String(), true); err != nil {
 		return nil, err
 	}
 
@@ -171,6 +171,21 @@ func (r *Renderer) Render(src []byte) ([]byte, error) {
 
 // decorate adds configured inline styles and resolves file: and page: URLs
 // in HTML generated from Markdown.
+// Fragment converts Markdown text to HTML, resolving file: and page: links
+// but adding no styles, for content that Canvas styles itself (quizzes).
+func (r *Renderer) Fragment(markdown string) (string, error) {
+	var md bytes.Buffer
+	if err := r.md.Convert([]byte(markdown), &md); err != nil {
+		return "", err
+	}
+	return r.decorate(strings.TrimSuffix(md.String(), "\n"), false)
+}
+
+// Template executes text as a template over the course vars.
+func (r *Renderer) Template(name, text string) (string, error) {
+	return r.execute(name, text, Page{Vars: r.course.Vars, Course: r.course})
+}
+
 // execute runs one header value as a template.
 func (r *Renderer) execute(key, text string, page Page) (string, error) {
 	t, err := template.New(key).Option("missingkey=error").Funcs(r.funcs()).Parse(text)
@@ -188,7 +203,7 @@ func (r *Renderer) funcs() template.FuncMap {
 	return template.FuncMap{"file": r.file, "page": r.page}
 }
 
-func (r *Renderer) decorate(fragment string) (string, error) {
+func (r *Renderer) decorate(fragment string, styled bool) (string, error) {
 	context := &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body}
 	nodes, err := html.ParseFragment(strings.NewReader(fragment), context)
 	if err != nil {
@@ -198,7 +213,7 @@ func (r *Renderer) decorate(fragment string) (string, error) {
 	var walk func(n *html.Node)
 	walk = func(n *html.Node) {
 		if n.Type == html.ElementNode {
-			if err := r.decorateElement(n); err != nil && walkErr == nil {
+			if err := r.decorateElement(n, styled); err != nil && walkErr == nil {
 				walkErr = err
 			}
 		}
@@ -216,8 +231,9 @@ func (r *Renderer) decorate(fragment string) (string, error) {
 	return out.String(), walkErr
 }
 
-func (r *Renderer) decorateElement(n *html.Node) error {
+func (r *Renderer) decorateElement(n *html.Node, styled bool) error {
 	style, hasStyle := r.cfg.Styles[n.Data]
+	hasStyle = hasStyle && styled
 	for i := range n.Attr {
 		a := &n.Attr[i]
 		switch a.Key {

@@ -164,14 +164,14 @@ func TestQuizRoundTrip(t *testing.T) {
 	fake.writes = nil
 
 	// Edit question 2, drop the stimulus, add a question, publish.
-	f, err := parse(data)
+	f, err := Parse(data)
 	if err != nil {
 		t.Fatal(err)
 	}
 	f.Published = true
 	f.Items[1].Entry["item_body"] = "<p>3+3?</p>"
 	f.Items = append(f.Items[1:], Item{EntryType: "Item", PointsPossible: 1, Entry: map[string]any{"title": "New", "item_body": "<p>New?</p>", "interaction_type_slug": "essay"}})
-	edited, _ := render(f)
+	edited, _ := Render(f)
 
 	res, err := k.Push(ctx, c, "1", "10", edited)
 	if err != nil {
@@ -204,7 +204,7 @@ func TestParseRejects(t *testing.T) {
 		"new stimulus":   "title: x\nitems:\n  - entry_type: Stimulus\n    entry: {}\n",
 		"bad entry type": "title: x\nitems:\n  - entry_type: Question\n    entry: {}\n",
 	} {
-		if _, err := parse([]byte(src)); err == nil {
+		if _, err := Parse([]byte(src)); err == nil {
 			t.Errorf("%s: no error", name)
 		}
 	}
@@ -215,5 +215,47 @@ func TestStripTokens(t *testing.T) {
 	want := `<img src="https://inst-fs-yul-prod.inscloudgate.net/files/e2/a.png" alt="a">`
 	if got := stripTokens(in).(map[string]any)["item_body"]; got != want {
 		t.Errorf("got %s", got)
+	}
+}
+
+func TestMatchAlignsLikeADiff(t *testing.T) {
+	q := func(id, title, body string) Item {
+		return Item{ID: id, EntryType: "Item", Entry: map[string]any{
+			"title": title, "interaction_type_slug": "numeric", "item_body": body,
+		}}
+	}
+	remote := []Item{q("1", "Question 1", "a"), q("2", "Question 2", "b"), q("3", "Question 3", "c"), q("4", "Question 4", "d")}
+	// Insert x before b, edit b to b2; titles renumber.
+	local := []Item{q("", "Question 1", "a"), q("", "Question 2", "x"), q("", "Question 3", "b2"), q("", "Question 4", "c"), q("", "Question 5", "d")}
+	got := match(local, remote)
+	want := []string{"1", "", "2", "3", "4"}
+	for i, it := range got {
+		if it.ID != want[i] {
+			t.Fatalf("matched IDs = %v, want %v", ids(got), want)
+		}
+	}
+}
+
+func ids(items []Item) []string {
+	out := make([]string, len(items))
+	for i, it := range items {
+		out[i] = it.ID
+	}
+	return out
+}
+
+// An edited question pairs with its old item even when a new question with
+// similar text is inserted before it.
+func TestMatchPrefersSameAnswers(t *testing.T) {
+	q := func(id, body, answer string) Item {
+		return Item{ID: id, EntryType: "Item", Entry: map[string]any{
+			"interaction_type_slug": "numeric", "item_body": body,
+			"scoring_data": map[string]any{"value": []any{map[string]any{"type": "withinARange", "start": answer, "end": "8"}}},
+		}}
+	}
+	remote := []Item{q("1", "<p>How many cores?</p>", "2")}
+	local := []Item{q("", "<p>How many sockets?</p>", "1"), q("", "<p>How many cores does a node have?</p>", "2")}
+	if got := ids(match(local, remote)); got[1] != "1" {
+		t.Errorf("matched IDs = %v, want the edited question to keep 1", got)
 	}
 }

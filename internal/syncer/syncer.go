@@ -55,17 +55,12 @@ type Item struct {
 	order  int          // the target's position, the order items are synced in
 }
 
-// Renderer turns a Markdown source file into the HTML file it stands for.
-type Renderer interface {
-	Render(src []byte) ([]byte, error)
-}
-
 type Syncer struct {
 	Client   *canvas.Client
 	CourseID string
 	Root     string
 	Targets  []kind.Target
-	Render   Renderer // nil rejects Markdown files
+	Render   kind.Renderer // nil rejects Markdown files
 	Out      io.Writer
 	DryRun   bool
 	Force    bool
@@ -175,7 +170,7 @@ func (s *Syncer) targetStatus(ctx context.Context, t kind.Target) ([]Item, error
 	var items []Item
 	onDisk := map[string]bool{}
 	for _, p := range files {
-		data, err := s.load(p, spec)
+		data, err := s.load(p, t.Kind)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", p, err)
 		}
@@ -273,14 +268,18 @@ func (s *Syncer) localFiles(t kind.Target) ([]string, error) {
 	return files, nil
 }
 
-// load reads a local file, rendering Markdown into the HTML it stands for.
-func (s *Syncer) load(p string, spec kind.Spec) ([]byte, error) {
+// load reads a local file, rendering Markdown into the file it stands for:
+// an HTML page, or the kind's own format for a kind.Compiler.
+func (s *Syncer) load(p string, k kind.Kind) ([]byte, error) {
 	data, err := os.ReadFile(s.abs(p))
-	if err != nil || !isMarkdown(p, spec) {
+	if err != nil || !isMarkdown(p, k.Spec()) {
 		return data, err
 	}
 	if s.Render == nil {
 		return nil, errors.New("markdown rendering is not configured")
+	}
+	if c, ok := k.(kind.Compiler); ok {
+		return c.Compile(data, s.Render)
 	}
 	return s.Render.Render(data)
 }
