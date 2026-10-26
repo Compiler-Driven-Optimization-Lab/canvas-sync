@@ -24,7 +24,7 @@ func fakeCourse(t *testing.T) *httptest.Server {
 	mux.HandleFunc("/api/v1/courses/7/pages/5", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `{"page_id": 5, "url": "welcome", "title": "Welcome", "published": true, "body": "<p>hi</p>", "updated_at": "t1"}`)
 	})
-	for _, empty := range []string{"/api/v1/courses/7/assignments", "/api/v1/courses/7/discussion_topics", "/api/v1/courses/7/quizzes", "/api/quiz/v1/courses/7/quizzes"} {
+	for _, empty := range []string{"/api/v1/courses/7/assignments", "/api/v1/courses/7/discussion_topics", "/api/v1/courses/7/quizzes", "/api/quiz/v1/courses/7/quizzes", "/api/v1/courses/7/modules"} {
 		mux.HandleFunc(empty, func(w http.ResponseWriter, r *http.Request) {
 			fmt.Fprint(w, `[]`)
 		})
@@ -43,9 +43,9 @@ func TestInitImportsCourse(t *testing.T) {
 	if err := runInit(context.Background(), []string{"-C", root, srv.URL + "/courses/7/pages"}, &out); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
-	cfg, _ := os.ReadFile(filepath.Join(root, ".course.yml"))
+	cfg, _ := os.ReadFile(filepath.Join(root, "course.yml"))
 	if !strings.HasPrefix(string(cfg), "# Sandbox\n") || !strings.Contains(string(cfg), "course_id: 7\n") {
-		t.Errorf(".course.yml =\n%s", cfg)
+		t.Errorf("course.yml =\n%s", cfg)
 	}
 	page, _ := os.ReadFile(filepath.Join(root, "pages", "welcome.html"))
 	if want := "<!--canvas\ntitle: Welcome\npublished: true\n-->\n<p>hi</p>\n"; string(page) != want {

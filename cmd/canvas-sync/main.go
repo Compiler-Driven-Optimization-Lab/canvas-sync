@@ -3,11 +3,13 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"errors"
 	"flag"
 	"fmt"
 	"os"
+	"os/exec"
 	"os/signal"
 	"path/filepath"
 
@@ -32,7 +34,7 @@ flags (before paths):
   -n, -dry-run  show what would happen without changing anything
   -f, -force    overwrite on conflicts and adopt same-titled Canvas content
   -prune        (push) delete Canvas objects whose files were deleted
-  -C dir        course repository root containing .course.yml (default ".")
+  -C dir        course repository root containing course.yml (default ".")
 
 environment:
   CANVAS_TOKEN  Canvas API access token (required)
@@ -104,6 +106,7 @@ func run(ctx context.Context, args []string) error {
 	}
 	s.Render, s.DryRun, s.Force, s.Prune = renderer, dryRun, force, prune
 
+	defer warnUncommitted(root)
 	switch cmd {
 	case "status":
 		items, err := s.Status(ctx, paths)
@@ -124,6 +127,17 @@ func run(ctx context.Context, args []string) error {
 	default:
 		return s.Push(ctx, paths)
 	}
+}
+
+// warnUncommitted reminds the user to commit the state file. Without it
+// committed, other clones and CI do not know which Canvas object each file
+// is, and push can create duplicates.
+func warnUncommitted(root string) {
+	out, err := exec.Command("git", "-C", root, "status", "--porcelain", "--", syncer.StateFile).Output()
+	if err != nil || len(bytes.TrimSpace(out)) == 0 {
+		return // not a git repository, or nothing to commit
+	}
+	fmt.Fprintf(os.Stderr, "warning: %s has uncommitted changes; commit it so that other clones and CI know what is synced\n", syncer.StateFile)
 }
 
 // relPaths makes command-line paths relative to the repository root, which

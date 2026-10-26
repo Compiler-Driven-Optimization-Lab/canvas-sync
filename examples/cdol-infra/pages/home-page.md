@@ -1,12 +1,11 @@
-<!--canvas
+---
 title: Home Page
 published: true
 front_page: true
 layout: home
-var.heading: Computing Infrastructure
-var.instructor: Ayrton Chilibeck
-var.discord: REPLACE-link-discord
--->
+vars:
+  heading: Computing Infrastructure
+---
 Welcome,
 
 This is the infrastructure course for CDOL. Once you complete it, you should

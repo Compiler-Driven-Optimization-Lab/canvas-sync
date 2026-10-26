@@ -26,7 +26,7 @@ import (
 	"cdol-infra-canvas/internal/resource"
 )
 
-// Config is the render section of .course.yml.
+// Config is the render section of course.yml.
 type Config struct {
 	// Layouts is a directory of text/template files. A file's layout header
 	// names one without its extension; every file there can be used as a
@@ -42,6 +42,7 @@ type Config struct {
 
 type Course struct {
 	BaseURL, ID string
+	Vars        map[string]any // the vars section of course.yml
 }
 
 // URL is the course's address, e.g. https://canvas.example.edu/courses/1.
@@ -88,37 +89,43 @@ func New(root string, cfg Config, course Course) (*Renderer, error) {
 	}
 	// text/template rather than html/template: layouts are trusted, and
 	// html/template would rewrite URLs inside the inline styles they rely on.
-	r.layouts, err = template.New("").Option("missingkey=error").Funcs(template.FuncMap{
-		"file": r.file,
-		"page": r.page,
-	}).ParseFiles(files...)
+	r.layouts, err = template.New("").Option("missingkey=error").Funcs(r.funcs()).ParseFiles(files...)
 	if err != nil {
 		return nil, fmt.Errorf("render.layouts: %w", err)
 	}
 	return r, nil
 }
 
-// Page is the data a layout is executed with.
+// Page is the data layouts and header values are executed with.
 type Page struct {
 	Title   string
 	Content string            // the rendered Markdown
 	Meta    map[string]string // every header value
-	Vars    map[string]string // var.* header values, without the prefix
-	Course  Course
+	// Vars holds course.yml's vars, overridden by the page's front matter
+	// vars and var.* header keys.
+	Vars   map[string]any
+	Course Course
 }
 
-// Render converts a Markdown file, which has the same <!--canvas header as an
-// HTML file plus optional layout and var.* keys, into an HTML file.
+// Render converts a Markdown file, which has the same header as an HTML
+// file plus optional layout and vars (front matter) or var.* keys, into an
+// HTML file. Header values may use the template syntax of layouts, for
+// example due_at: "{{ .Vars.week3_due }}" with week3_due in course.yml.
 func (r *Renderer) Render(src []byte) ([]byte, error) {
 	doc, err := resource.Parse(src)
 	if err != nil {
 		return nil, err
 	}
-	page := Page{Meta: map[string]string{}, Vars: map[string]string{}, Course: r.course}
+	page := Page{Meta: map[string]string{}, Vars: map[string]any{}, Course: r.course}
+	for k, v := range r.course.Vars {
+		page.Vars[k] = v
+	}
+	for k, v := range doc.Vars {
+		page.Vars[k] = v
+	}
 	var layout string
 	var kept []resource.KV
 	for _, kv := range doc.Meta {
-		page.Meta[kv.Key] = kv.Value
 		switch {
 		case kv.Key == layoutKey:
 			layout = kv.Value
@@ -127,6 +134,16 @@ func (r *Renderer) Render(src []byte) ([]byte, error) {
 		default:
 			kept = append(kept, kv)
 		}
+	}
+	for i, kv := range kept {
+		if strings.Contains(kv.Value, "{{") {
+			v, err := r.execute(kv.Key, kv.Value, page)
+			if err != nil {
+				return nil, err
+			}
+			kept[i].Value = v
+		}
+		page.Meta[kv.Key] = kept[i].Value
 	}
 	page.Title = page.Meta["title"]
 
@@ -154,6 +171,23 @@ func (r *Renderer) Render(src []byte) ([]byte, error) {
 
 // decorate adds configured inline styles and resolves file: and page: URLs
 // in HTML generated from Markdown.
+// execute runs one header value as a template.
+func (r *Renderer) execute(key, text string, page Page) (string, error) {
+	t, err := template.New(key).Option("missingkey=error").Funcs(r.funcs()).Parse(text)
+	if err != nil {
+		return "", fmt.Errorf("header %s: %w", key, err)
+	}
+	var out strings.Builder
+	if err := t.Execute(&out, page); err != nil {
+		return "", fmt.Errorf("header %s: %w", key, err)
+	}
+	return out.String(), nil
+}
+
+func (r *Renderer) funcs() template.FuncMap {
+	return template.FuncMap{"file": r.file, "page": r.page}
+}
+
 func (r *Renderer) decorate(fragment string) (string, error) {
 	context := &html.Node{Type: html.ElementNode, Data: "body", DataAtom: atom.Body}
 	nodes, err := html.ParseFragment(strings.NewReader(fragment), context)

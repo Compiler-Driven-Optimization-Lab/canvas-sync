@@ -18,6 +18,14 @@ content:
   classic_quizzes:
     dir: classic-quizzes
     mode: pull
+  modules:
+    dir: modules
+
+# Course-wide values for layouts and Markdown front matter, e.g.
+# due_at: "{{ .Vars.term_end }}". A page's own vars override these.
+vars:
+  instructor: Ayrton Chilibeck
+  discord: REPLACE-link-discord
 
 render:
   layouts: layouts

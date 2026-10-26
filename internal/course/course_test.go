@@ -138,9 +138,20 @@ func TestExampleCourseRenders(t *testing.T) {
 		`<li style="max-width: 680px;`,
 		`href="/courses/37629/pages/syllabus"`,
 		"Computing Infrastructure</h2>",
+		"Ayrton Chilibeck</p>", // from course.yml vars
 	} {
 		if !strings.Contains(string(out), want) {
 			t.Errorf("rendered home page lacks %q", want)
 		}
+	}
+}
+
+func TestCourseVarsKeepTimestamps(t *testing.T) {
+	c, err := load(t, "canvas:\n  base_url: https://x.example\n  course_id: 1\nvars:\n  term_end: 2026-12-10T23:59:00-07:00\n  instructor: A\n")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if c.Vars["term_end"] != "2026-12-10T23:59:00-07:00" || c.Vars["instructor"] != "A" {
+		t.Errorf("vars = %#v", c.Vars)
 	}
 }

@@ -183,7 +183,8 @@ func TestSyncCycle(t *testing.T) {
 	if err := s.Push(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if a := fake.objs["assignments"][101]; a["name"] != "Lab 1" || a["description"] != "<p>lab</p>\n" {
+	// Pages are pushed before assignments, in target order.
+	if a := fake.objs["assignments"][102]; a["name"] != "Lab 1" || a["description"] != "<p>lab</p>\n" {
 		t.Errorf("assignment = %v", a)
 	}
 	expectStatus(t, s, map[string]Change{"pages/syllabus.html": RemoteNew})
@@ -198,21 +199,21 @@ func TestSyncCycle(t *testing.T) {
 	}
 
 	// Edits on both sides are a conflict that push refuses without -force.
-	fake.put("pages", 102, map[string]any{"body": "<p>edited in canvas</p>"})
+	fake.put("pages", 101, map[string]any{"body": "<p>edited in canvas</p>"})
 	expectStatus(t, s, map[string]Change{"pages/home.html": RemoteModified})
 	writeFile(t, root, "pages/home.html", "<!--canvas\ntitle: Home\n-->\n<p>edited locally</p>\n")
 	expectStatus(t, s, map[string]Change{"pages/home.html": Conflict})
 	if err := s.Push(ctx, nil); err != nil {
 		t.Fatal(err)
 	}
-	if body := fake.objs["pages"][102]["body"]; body != "<p>edited in canvas</p>" {
+	if body := fake.objs["pages"][101]["body"]; body != "<p>edited in canvas</p>" {
 		t.Errorf("push overwrote a conflicting page: %v", body)
 	}
 	s.Force = true
 	if err := s.Push(ctx, []string{"pages"}); err != nil {
 		t.Fatal(err)
 	}
-	if body := fake.objs["pages"][102]["body"]; body != "<p>edited locally</p>\n" {
+	if body := fake.objs["pages"][101]["body"]; body != "<p>edited locally</p>\n" {
 		t.Errorf("forced push did not overwrite: %v", body)
 	}
 	expectStatus(t, s, map[string]Change{})

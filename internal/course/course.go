@@ -1,4 +1,4 @@
-// Package course loads a course repository's .course.yml.
+// Package course loads a course repository's course.yml.
 package course
 
 import (
@@ -15,13 +15,14 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"cdol-infra-canvas/internal/kind"
+	"cdol-infra-canvas/internal/modules"
 	"cdol-infra-canvas/internal/newquiz"
 	"cdol-infra-canvas/internal/render"
 	"cdol-infra-canvas/internal/resource"
 )
 
 // File is the course configuration, kept at the root of a course repository.
-const File = ".course.yml"
+const File = "course.yml"
 
 type Config struct {
 	Canvas struct {
@@ -34,6 +35,12 @@ type Config struct {
 	Content map[string]Content `yaml:"content"`
 
 	Render render.Config `yaml:"render"`
+
+	// Vars are course-wide values for layouts and Markdown front matter,
+	// such as the instructor's name or term dates.
+	Vars map[string]any `yaml:"-"`
+	// RawVars keeps vars as written, see resource.Plain.
+	RawVars yaml.Node `yaml:"vars"`
 }
 
 type Content struct {
@@ -46,7 +53,8 @@ type Content struct {
 
 // Kinds returns every kind canvas-sync knows, in sync order.
 func Kinds() []kind.Kind {
-	return []kind.Kind{resource.Page, resource.Assignment, resource.Discussion, newquiz.New(), resource.ClassicQuiz}
+	// Modules come last: they refer to the other kinds' content.
+	return []kind.Kind{resource.Page, resource.Assignment, resource.Discussion, newquiz.New(), resource.ClassicQuiz, modules.New()}
 }
 
 func Load(file string) (*Config, error) {
@@ -62,6 +70,15 @@ func Load(file string) (*Config, error) {
 	}
 	if c.Canvas.BaseURL == "" || c.Canvas.CourseID == "" {
 		return nil, fmt.Errorf("%s: canvas.base_url and canvas.course_id are required", file)
+	}
+	if !c.RawVars.IsZero() {
+		vars, err := resource.Plain(&c.RawVars)
+		if err != nil {
+			return nil, fmt.Errorf("%s: vars: %w", file, err)
+		}
+		if c.Vars, _ = vars.(map[string]any); c.Vars == nil && vars != nil {
+			return nil, fmt.Errorf("%s: vars must be a mapping", file)
+		}
 	}
 	if _, err := c.Targets(); err != nil {
 		return nil, fmt.Errorf("%s: %w", file, err)
@@ -134,7 +151,7 @@ func (c *Config) Targets() ([]kind.Target, error) {
 
 // Renderer builds the Markdown renderer for the course rooted at root.
 func (c *Config) Renderer(root string) (*render.Renderer, error) {
-	return render.New(root, c.Render, render.Course{BaseURL: c.Canvas.BaseURL, ID: c.Canvas.CourseID})
+	return render.New(root, c.Render, render.Course{BaseURL: c.Canvas.BaseURL, ID: c.Canvas.CourseID, Vars: c.Vars})
 }
 
 // ParseURL extracts the Canvas base URL and course ID from any URL inside a
@@ -156,7 +173,7 @@ func ParseURL(raw string) (baseURL, courseID string, err error) {
 	return "", "", fmt.Errorf("%q does not contain /courses/<id>", raw)
 }
 
-// Template renders a commented .course.yml. name may be empty.
+// Template renders a commented course.yml. name may be empty.
 func Template(baseURL, courseID, name string) []byte {
 	var b strings.Builder
 	if name != "" {
@@ -181,6 +198,12 @@ content:
 		fmt.Fprintf(&b, "  %s:\n    dir: %s\n", spec.Key, spec.Dir)
 	}
 	b.WriteString(`
+# Course-wide values for layouts and Markdown front matter:
+#
+# vars:
+#   instructor: Jane Doe
+#   term_end: 2026-12-10T23:59:00-07:00   # due_at: "{{ .Vars.term_end }}"
+
 # Markdown pages (pages/*.md) are rendered to HTML before pushing:
 #
 # render:

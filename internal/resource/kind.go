@@ -9,6 +9,7 @@ import (
 	"slices"
 	"strconv"
 	"strings"
+	"time"
 
 	"cdol-infra-canvas/internal/canvas"
 	"cdol-infra-canvas/internal/kind"
@@ -23,7 +24,8 @@ const (
 	List // comma-separated in the header, a JSON array in the API
 )
 
-// Field maps one header key to a Canvas API field.
+// Field maps one header key to a Canvas API field. A dotted API name
+// ("assignment.due_at") addresses a field of a nested object.
 type Field struct {
 	Key  string
 	API  string
@@ -33,9 +35,9 @@ type Field struct {
 // Kind is a type of Canvas content whose local form is an HTML file with a
 // metadata header. These types differ only in field names, so each is
 // described as data rather than code. Dir and Defaults may be overridden per
-// course by .course.yml.
+// course by course.yml.
 type Kind struct {
-	Key        string  // name in .course.yml, e.g. "pages"
+	Key        string  // name in course.yml, e.g. "pages"
 	Name       string  // singular name used in messages
 	Collection string  // API collection under /api/v1/courses/:id
 	Dir        string  // default local directory
@@ -53,6 +55,10 @@ type Kind struct {
 
 	// Include, when set, limits listings to the objects it accepts.
 	Include func(obj map[string]any) bool
+
+	// Expand, when set, adds data held by other endpoints to objects as
+	// they are listed, fetched or returned from a push.
+	Expand func(ctx context.Context, c *canvas.Client, course string, objs []canvas.Object) error
 }
 
 var Page = Kind{
@@ -107,6 +113,8 @@ var Assignment = Kind{
 
 // Discussion covers graded and ungraded discussion topics. Announcements
 // are discussion topics too, but Canvas leaves them out of this listing.
+// A graded discussion's points and due date belong to its assignment;
+// setting either makes the discussion graded.
 var Discussion = Kind{
 	Key:        "discussions",
 	Name:       "discussion",
@@ -124,7 +132,40 @@ var Discussion = Kind{
 		{"allow_rating", "allow_rating", Bool},
 		{"delayed_post_at", "delayed_post_at", String},
 		{"lock_at", "lock_at", String},
+		{"points_possible", "assignment.points_possible", Number},
+		{"due_at", "assignment.due_at", String},
 	},
+	Expand: attachAssignments,
+}
+
+// attachAssignments sets each graded topic's "assignment" to its assignment
+// as the assignments API reports it, which topic responses do not include
+// consistently.
+func attachAssignments(ctx context.Context, c *canvas.Client, course string, topics []canvas.Object) error {
+	graded := false
+	for _, t := range topics {
+		delete(t, "assignment")
+		graded = graded || t["assignment_id"] != nil
+	}
+	if !graded {
+		return nil
+	}
+	assignments, err := c.List(ctx, "/api/v1/courses/"+url.PathEscape(course)+"/assignments")
+	if err != nil {
+		return err
+	}
+	byID := map[string]canvas.Object{}
+	for _, a := range assignments {
+		byID[fmt.Sprint(a["id"])] = a
+	}
+	for _, t := range topics {
+		if id := t["assignment_id"]; id != nil {
+			if a, ok := byID[fmt.Sprint(id)]; ok {
+				t["assignment"] = a
+			}
+		}
+	}
+	return nil
 }
 
 // ClassicQuiz syncs the settings and description of classic quizzes, not
@@ -160,18 +201,32 @@ func (k Kind) List(ctx context.Context, c *canvas.Client, course string) ([]kind
 	if err != nil {
 		return nil, err
 	}
-	var out []kind.Remote
-	for _, o := range objs {
-		if k.Include == nil || k.Include(o) {
-			out = append(out, k.remote(o))
-		}
+	if k.Include != nil {
+		objs = slices.DeleteFunc(objs, func(o canvas.Object) bool { return !k.Include(o) })
+	}
+	if err := k.expand(ctx, c, course, objs...); err != nil {
+		return nil, err
+	}
+	out := make([]kind.Remote, len(objs))
+	for i, o := range objs {
+		out[i] = k.remote(o)
 	}
 	return out, nil
+}
+
+func (k Kind) expand(ctx context.Context, c *canvas.Client, course string, objs ...canvas.Object) error {
+	if k.Expand == nil {
+		return nil
+	}
+	return k.Expand(ctx, c, course, objs)
 }
 
 func (k Kind) Fetch(ctx context.Context, c *canvas.Client, course, id string) ([]byte, error) {
 	obj, err := c.Get(ctx, k.path(course, id))
 	if err != nil {
+		return nil, err
+	}
+	if err := k.expand(ctx, c, course, obj); err != nil {
 		return nil, err
 	}
 	return k.FromRemote(obj).Render(), nil
@@ -195,7 +250,54 @@ func (k Kind) Push(ctx context.Context, c *canvas.Client, course, id string, dat
 	if err != nil {
 		return kind.Pushed{}, err
 	}
-	return kind.Pushed{Remote: k.remote(obj)}, nil
+	if err := k.expand(ctx, c, course, obj); err != nil {
+		return kind.Pushed{}, err
+	}
+	return kind.Pushed{Remote: k.remote(obj), Warnings: k.verify(doc, obj)}, nil
+}
+
+// verify compares the header values sent with what Canvas reports. Canvas
+// ignores some invalid values (a malformed date in a nested assignment, for
+// one) without an error, which would otherwise go unnoticed.
+func (k Kind) verify(sent Doc, obj map[string]any) []string {
+	values := map[string]string{}
+	for _, kv := range append(slices.Clone(k.Defaults), sent.Meta...) {
+		values[kv.Key] = kv.Value
+	}
+	var warnings []string
+	for _, f := range k.Fields {
+		want, ok := values[f.Key]
+		if !ok {
+			continue
+		}
+		got, _ := decode(getPath(obj, f.API))
+		if !sameValue(f.Type, want, got) {
+			warnings = append(warnings, fmt.Sprintf("Canvas did not keep %s: sent %q, has %q", f.Key, want, got))
+		}
+	}
+	return warnings
+}
+
+func sameValue(t FieldType, a, b string) bool {
+	if a == b {
+		return true
+	}
+	switch t {
+	case Number:
+		x, errA := strconv.ParseFloat(a, 64)
+		y, errB := strconv.ParseFloat(b, 64)
+		return errA == nil && errB == nil && x == y
+	case Bool:
+		x, errA := strconv.ParseBool(a)
+		y, errB := strconv.ParseBool(b)
+		return errA == nil && errB == nil && x == y
+	case List:
+		return strings.ReplaceAll(a, " ", "") == strings.ReplaceAll(b, " ", "")
+	}
+	// Canvas returns times in UTC.
+	x, errA := time.Parse(time.RFC3339, a)
+	y, errB := time.Parse(time.RFC3339, b)
+	return errA == nil && errB == nil && x.Equal(y)
 }
 
 func (k Kind) Delete(ctx context.Context, c *canvas.Client, course, id string) error {
@@ -243,7 +345,7 @@ func (k Kind) Payload(d Doc) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
-		obj[f.API] = v
+		setPath(obj, f.API, v)
 	}
 	if t, _ := obj[k.Fields[0].API].(string); t == "" {
 		return nil, fmt.Errorf("%s needs a %q", k.Name, k.Fields[0].Key)
@@ -258,7 +360,7 @@ func (k Kind) Payload(d Doc) (map[string]any, error) {
 func (k Kind) FromRemote(obj map[string]any) Doc {
 	var d Doc
 	for _, f := range k.Fields {
-		if v, ok := decode(obj[f.API]); ok {
+		if v, ok := decode(getPath(obj, f.API)); ok {
 			d.Meta = append(d.Meta, KV{f.Key, v})
 		}
 	}
@@ -284,6 +386,29 @@ func (k Kind) Slug(obj map[string]any) string {
 		return s
 	}
 	return kind.Slugify(k.Title(obj))
+}
+
+func setPath(obj map[string]any, path string, v any) {
+	parent, name, nested := strings.Cut(path, ".")
+	if !nested {
+		obj[path] = v
+		return
+	}
+	child, ok := obj[parent].(map[string]any)
+	if !ok {
+		child = map[string]any{}
+		obj[parent] = child
+	}
+	setPath(child, name, v)
+}
+
+func getPath(obj map[string]any, path string) any {
+	parent, name, nested := strings.Cut(path, ".")
+	if !nested {
+		return obj[path]
+	}
+	child, _ := obj[parent].(map[string]any)
+	return getPath(child, name)
 }
 
 // Validate checks that header keys exist and their values parse.

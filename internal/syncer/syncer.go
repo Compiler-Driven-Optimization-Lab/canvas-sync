@@ -52,6 +52,7 @@ type Item struct {
 
 	local  []byte       // contents to push (rendered for Markdown); nil when absent
 	remote *kind.Remote // nil when absent from Canvas
+	order  int          // the target's position, the order items are synced in
 }
 
 // Renderer turns a Markdown source file into the HTML file it stands for.
@@ -71,7 +72,35 @@ type Syncer struct {
 	Prune    bool // let push delete Canvas objects whose files were deleted
 
 	state      *State
-	stateDirty bool // entries were dropped from state but not yet saved
+	stateDirty bool     // entries were dropped from state but not yet saved
+	refs       refIndex // synced files with a Canvas object, for kind.Linker
+}
+
+// refIndex implements kind.Index.
+type refIndex map[string]kind.Ref
+
+func (x refIndex) Ref(path string) (kind.Ref, bool) {
+	r, ok := x[path]
+	return r, ok
+}
+
+func (x refIndex) Find(match func(kind.Ref) bool) (string, bool) {
+	paths := make([]string, 0, len(x))
+	for p := range x {
+		paths = append(paths, p)
+	}
+	sort.Strings(paths)
+	for _, p := range paths {
+		if match(x[p]) {
+			return p, true
+		}
+	}
+	return "", false
+}
+
+func ref(k kind.Kind, id, slug string) kind.Ref {
+	spec := k.Spec()
+	return kind.Ref{Kind: spec.Key, ModuleType: spec.ModuleType, ID: id, Slug: slug}
 }
 
 func New(client *canvas.Client, courseID, root string, targets []kind.Target, out io.Writer) (*Syncer, error) {
@@ -79,26 +108,35 @@ func New(client *canvas.Client, courseID, root string, targets []kind.Target, ou
 	if err != nil {
 		return nil, err
 	}
-	return &Syncer{
+	s := &Syncer{
 		Client:   client,
 		CourseID: courseID,
 		Root:     root,
 		Targets:  targets,
 		Out:      out,
 		state:    state,
-	}, nil
+		refs:     refIndex{},
+	}
+	for _, t := range targets {
+		if l, ok := t.Kind.(kind.Linker); ok {
+			l.Link(s.refs)
+		}
+	}
+	return s, nil
 }
 
 // Status lists every item that differs from the last sync, limited to paths
 // when any are given (a path may be a file or a directory).
 func (s *Syncer) Status(ctx context.Context, paths []string) ([]Item, error) {
+	clear(s.refs)
 	var items []Item
-	for _, t := range s.Targets {
+	for i, t := range s.Targets {
 		targetItems, err := s.targetStatus(ctx, t)
 		if err != nil {
 			return nil, err
 		}
 		for _, it := range targetItems {
+			it.order = i
 			if it.Change != Unchanged && matches(paths, it.Path) {
 				items = append(items, it)
 			}
@@ -150,6 +188,9 @@ func (s *Syncer) targetStatus(ctx context.Context, t kind.Target) ([]Item, error
 			continue
 		}
 		it.ID, it.remote = e.ID, remote[e.ID]
+		if it.remote != nil {
+			s.refs[p] = ref(t.Kind, e.ID, it.remote.Slug)
+		}
 		localChanged := kind.Hash(data) != e.Hash
 		switch {
 		case it.remote == nil:
@@ -174,7 +215,9 @@ func (s *Syncer) targetStatus(ctx context.Context, t kind.Target) ([]Item, error
 		if onDisk[p] {
 			continue
 		}
-		if remote[e.ID] == nil {
+		if r := remote[e.ID]; r != nil {
+			s.refs[p] = ref(t.Kind, e.ID, r.Slug)
+		} else {
 			// Gone on both sides, so there is nothing left to sync.
 			delete(s.state.Entries, p)
 			s.stateDirty = true
@@ -301,7 +344,7 @@ func (s *Syncer) Push(ctx context.Context, paths []string) error {
 		}
 		if it.Target.PullOnly {
 			if it.Change != RemoteNew && it.Change != RemoteModified {
-				s.skip(it, "%s are pull-only in .course.yml", it.Target.Kind.Spec().Key)
+				s.skip(it, "%s are pull-only in course.yml", it.Target.Kind.Spec().Key)
 			}
 			continue
 		}
@@ -334,12 +377,17 @@ func (s *Syncer) Push(ctx context.Context, paths []string) error {
 	return nil
 }
 
-// status is Status for commands that write, which also persist the removal
-// of entries that are gone on both sides.
+// status is Status for commands that write. It orders items by target, so
+// that content is synced before modules that refer to it, and persists the
+// removal of entries that are gone on both sides.
 func (s *Syncer) status(ctx context.Context, paths []string) ([]Item, error) {
 	items, err := s.Status(ctx, paths)
-	if err != nil || !s.stateDirty || s.DryRun {
-		return items, err
+	if err != nil {
+		return nil, err
+	}
+	sort.SliceStable(items, func(i, j int) bool { return items[i].order < items[j].order })
+	if !s.stateDirty || s.DryRun {
+		return items, nil
 	}
 	return items, s.saveState()
 }
@@ -385,6 +433,9 @@ func (s *Syncer) push(ctx context.Context, it Item, id string) error {
 	}
 
 	res, err := k.Push(ctx, s.Client, s.CourseID, id, it.local)
+	for _, w := range res.Warnings {
+		fmt.Fprintf(s.Out, "warning %s: %s\n", it.Path, w)
+	}
 	if err != nil {
 		if res.ID == "" {
 			res.ID = id
@@ -407,6 +458,7 @@ func (s *Syncer) push(ctx context.Context, it Item, id string) error {
 		pushed = res.Data
 	}
 	s.state.Entries[it.Path] = &Entry{Kind: k.Spec().Key, ID: res.ID, Hash: kind.Hash(pushed), Version: res.Version}
+	s.refs[it.Path] = ref(k, res.ID, res.Slug)
 	return s.saveState()
 }
 
@@ -427,6 +479,7 @@ func (s *Syncer) delete(ctx context.Context, it Item) error {
 		return fmt.Errorf("%s: %w", it.Path, err)
 	}
 	delete(s.state.Entries, it.Path)
+	delete(s.refs, it.Path)
 	return s.saveState()
 }
 
@@ -452,6 +505,7 @@ func (s *Syncer) pull(ctx context.Context, it Item) error {
 		Hash:    kind.Hash(data),
 		Version: it.remote.Version,
 	}
+	s.refs[it.Path] = ref(it.Target.Kind, it.ID, it.remote.Slug)
 	return s.saveState()
 }
 

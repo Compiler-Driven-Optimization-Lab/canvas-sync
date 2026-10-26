@@ -31,7 +31,7 @@ type Kind interface {
 }
 
 type Spec struct {
-	Key        string // name in .course.yml and the state file, e.g. "pages"
+	Key        string // name in course.yml and the state file, e.g. "pages"
 	Name       string // singular name used in messages
 	Dir        string // default local directory
 	Ext        string // local file extension, including the dot
@@ -50,6 +50,9 @@ type Remote struct {
 
 type Pushed struct {
 	Remote
+	// Warnings report values Canvas did not keep, which it can drop
+	// without returning an error.
+	Warnings []string
 	// Data, when non-nil, replaces the local file, for example to record
 	// IDs that Canvas assigned to new quiz items.
 	Data []byte
@@ -84,4 +87,27 @@ func Slugify(s string) string {
 		return "untitled"
 	}
 	return slug
+}
+
+// Ref identifies the Canvas object a synced file stands for.
+type Ref struct {
+	Kind       string // the kind's Spec().Key
+	ModuleType string
+	ID         string
+	Slug       string
+}
+
+// Index resolves between synced files and their Canvas objects, for kinds
+// whose content refers to other synced content, such as modules.
+type Index interface {
+	Ref(path string) (Ref, bool)
+	// Find returns the path of the synced file whose object matches.
+	Find(match func(Ref) bool) (string, bool)
+}
+
+// Linker is implemented by kinds that need an Index. The syncer links them
+// before use and keeps the index current as it pushes and pulls, syncing
+// kinds in order so that referenced content is synced first.
+type Linker interface {
+	Link(Index)
 }

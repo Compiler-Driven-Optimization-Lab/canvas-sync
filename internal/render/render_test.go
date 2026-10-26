@@ -21,7 +21,7 @@ func newRenderer(t *testing.T, layouts map[string]string) *Renderer {
 			os.WriteFile(filepath.Join(root, "layouts", name), []byte(src), 0o644)
 		}
 	}
-	r, err := New(root, cfg, Course{BaseURL: "https://canvas.example.edu", ID: "1"})
+	r, err := New(root, cfg, Course{BaseURL: "https://canvas.example.edu", ID: "1", Vars: map[string]any{"instructor": "Course default", "term_end": "2026-12-10T23:59:00-07:00"}})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -67,12 +67,35 @@ func TestRenderLayout(t *testing.T) {
 	}
 }
 
+func TestRenderFrontMatterAndCourseVars(t *testing.T) {
+	r := newRenderer(t, map[string]string{
+		"card.html": `<h2>{{ .Vars.heading }}</h2><p>{{ .Vars.instructor }}</p>{{ .Content }}`,
+	})
+	src := "---\ntitle: Lab\nlayout: card\ndue_at: \"{{ .Vars.term_end }}\"\nvars:\n  heading: Labs\n---\nText\n"
+	got, err := r.Render([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "<!--canvas\ntitle: Lab\ndue_at: 2026-12-10T23:59:00-07:00\n-->\n" +
+		`<h2>Labs</h2><p>Course default</p><p style="margin: 0">Text</p>` + "\n"
+	if string(got) != want {
+		t.Errorf("got:\n%s\nwant:\n%s", got, want)
+	}
+
+	// Page vars override course vars.
+	src = "---\ntitle: Lab\nlayout: card\nvars:\n  heading: Labs\n  instructor: Someone else\n---\nText\n"
+	if got, _ := r.Render([]byte(src)); !strings.Contains(string(got), "<p>Someone else</p>") {
+		t.Errorf("page var did not override the course var:\n%s", got)
+	}
+}
+
 func TestRenderErrors(t *testing.T) {
 	r := newRenderer(t, map[string]string{"home.html": `{{ .Vars.missing }}`})
 	for name, src := range map[string]string{
 		"unknown alias":  "<!--canvas\ntitle: x\n-->\n![a](file:nope)\n",
 		"unknown layout": "<!--canvas\ntitle: x\nlayout: other\n-->\nx\n",
 		"missing var":    "<!--canvas\ntitle: x\nlayout: home\n-->\nx\n",
+		"bad header var": "---\ntitle: x\ndue_at: \"{{ .Vars.nope }}\"\n---\nx\n",
 		"no header":      "just text\n",
 	} {
 		if _, err := r.Render([]byte(src)); err == nil {

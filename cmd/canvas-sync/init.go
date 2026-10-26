@@ -15,7 +15,7 @@ import (
 	"cdol-infra-canvas/internal/syncer"
 )
 
-// runInit writes a .course.yml and content directories. Given a course URL
+// runInit writes a course.yml and content directories. Given a course URL
 // that CANVAS_TOKEN can read, it also pulls the course's existing content;
 // otherwise it leaves an empty scaffold to be filled in by a later pull.
 func runInit(ctx context.Context, args []string, out io.Writer) error {
