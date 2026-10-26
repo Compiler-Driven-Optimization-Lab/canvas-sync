@@ -63,7 +63,8 @@ type Syncer struct {
 	DryRun   bool
 	Force    bool
 
-	state *State
+	state  *State
+	pruned bool // entries were dropped from state but not yet saved
 }
 
 func New(client *canvas.Client, courseID, root string, out io.Writer) (*Syncer, error) {
@@ -151,9 +152,16 @@ func (s *Syncer) kindStatus(ctx context.Context, k resource.Kind) ([]Item, error
 			continue
 		}
 		tracked[e.ID], taken[p] = true, true
-		if !onDisk[p] {
-			items = append(items, Item{Path: p, Kind: k, ID: e.ID, Change: LocalDeleted, remote: remote[e.ID]})
+		if onDisk[p] {
+			continue
 		}
+		if remote[e.ID] == nil {
+			// Gone on both sides, so there is nothing left to sync.
+			delete(s.state.Entries, p)
+			s.pruned = true
+			continue
+		}
+		items = append(items, Item{Path: p, Kind: k, ID: e.ID, Change: LocalDeleted, remote: remote[e.ID]})
 	}
 
 	ids := make([]string, 0, len(remote))
@@ -175,10 +183,20 @@ func (s *Syncer) kindStatus(ctx context.Context, k resource.Kind) ([]Item, error
 	return items, nil
 }
 
+// status is Status for commands that write, which also persist the removal
+// of entries that are gone on both sides.
+func (s *Syncer) status(ctx context.Context, paths []string) ([]Item, error) {
+	items, err := s.Status(ctx, paths)
+	if err != nil || !s.pruned || s.DryRun {
+		return items, err
+	}
+	return items, s.saveState()
+}
+
 // Pull writes Canvas changes into local files. Local edits are never
 // overwritten unless Force is set.
 func (s *Syncer) Pull(ctx context.Context, paths []string) error {
-	items, err := s.Status(ctx, paths)
+	items, err := s.status(ctx, paths)
 	if err != nil {
 		return err
 	}
@@ -193,9 +211,6 @@ func (s *Syncer) Pull(ctx context.Context, paths []string) error {
 			}
 			err = s.pull(ctx, it)
 		case Conflict, LocalDeleted:
-			if it.remote == nil {
-				continue
-			}
 			if !s.Force {
 				s.skip(it, "%s; pull --force to replace it with the Canvas version", it.Change)
 				continue
@@ -214,7 +229,7 @@ func (s *Syncer) Pull(ctx context.Context, paths []string) error {
 // Push uploads local changes to Canvas. Edits made in Canvas since the last
 // sync are never overwritten unless Force is set.
 func (s *Syncer) Push(ctx context.Context, paths []string) error {
-	items, err := s.Status(ctx, nil)
+	items, err := s.status(ctx, nil)
 	if err != nil {
 		return err
 	}

@@ -251,3 +251,36 @@ func TestPushAdoptsSameTitleOnlyWithForce(t *testing.T) {
 	}
 	expectStatus(t, s, map[string]Change{})
 }
+
+func TestStateForgetsItemsGoneOnBothSides(t *testing.T) {
+	ctx := context.Background()
+	fake := newFakeCanvas()
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+
+	root := t.TempDir()
+	writeFile(t, root, "pages/tmp.html", "<!--canvas\ntitle: Tmp\n-->\n<p>tmp</p>\n")
+	s, err := New(canvas.New(srv.URL, "token"), "1", root, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Push(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	os.Remove(filepath.Join(root, "pages/tmp.html"))
+	expectStatus(t, s, map[string]Change{"pages/tmp.html": LocalDeleted})
+	delete(fake.objs["pages"], 101)
+	expectStatus(t, s, map[string]Change{})
+
+	if err := s.Push(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	reloaded, err := LoadState(filepath.Join(root, StateFile))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(reloaded.Entries) != 0 {
+		t.Errorf("state still has %v", reloaded.Entries)
+	}
+}
