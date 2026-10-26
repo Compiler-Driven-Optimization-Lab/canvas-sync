@@ -340,7 +340,7 @@ func (s *Syncer) pull(ctx context.Context, it Item) error {
 }
 
 func (s *Syncer) collection(k resource.Kind) string {
-	return "/courses/" + url.PathEscape(s.CourseID) + "/" + k.Dir
+	return "/courses/" + url.PathEscape(s.CourseID) + "/" + k.Collection
 }
 
 func (s *Syncer) abs(p string) string {

@@ -55,6 +55,19 @@ func TestAssignmentPayload(t *testing.T) {
 	}
 }
 
+func TestPayloadDefaults(t *testing.T) {
+	k := Page
+	k.Defaults = []KV{{"published", "false"}, {"editing_roles", "teachers"}}
+	got, err := k.Payload(Doc{Meta: []KV{{"title", "Home"}, {"published", "true"}}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	page := got["wiki_page"].(map[string]any)
+	if page["published"] != true || page["editing_roles"] != "teachers" {
+		t.Errorf("payload = %v", page)
+	}
+}
+
 func TestPayloadRejectsUnknownField(t *testing.T) {
 	d := Doc{Meta: []KV{{"title", "Home"}, {"publshed", "true"}}}
 	if _, err := Page.Payload(d); err == nil {

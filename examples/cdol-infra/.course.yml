@@ -1,0 +1,14 @@
+# Course synced by canvas-sync.
+canvas:
+  base_url: https://canvas.ualberta.ca
+  course_id: 37629
+
+# Content types to sync, keyed by Canvas collection. Omit this section to
+# sync both pages and assignments from their default directories.
+content:
+  pages:
+    dir: pages
+  assignments:
+    dir: assignments
+    defaults:
+      published: false

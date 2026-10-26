@@ -4,7 +4,6 @@ package main
 
 import (
 	"context"
-	"encoding/json"
 	"errors"
 	"flag"
 	"fmt"
@@ -13,6 +12,7 @@ import (
 	"path/filepath"
 
 	"cdol-infra-canvas/internal/canvas"
+	"cdol-infra-canvas/internal/course"
 	"cdol-infra-canvas/internal/syncer"
 )
 
@@ -26,16 +26,11 @@ commands:
 flags (before paths):
   -n, -dry-run  show what would happen without changing anything
   -f, -force    overwrite on conflicts and adopt same-titled Canvas content
-  -C dir        repository root containing canvas.json (default ".")
+  -C dir        course repository root containing .course.yml (default ".")
 
 environment:
   CANVAS_TOKEN  Canvas API access token (required)
 `
-
-type config struct {
-	BaseURL  string `json:"base_url"`
-	CourseID string `json:"course_id"`
-}
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -52,6 +47,9 @@ func run(ctx context.Context, args []string) error {
 		return nil
 	}
 	cmd, args := args[0], args[1:]
+	if cmd != "status" && cmd != "pull" && cmd != "push" {
+		return fmt.Errorf("unknown command %q (try canvas-sync help)", cmd)
+	}
 
 	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
 	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
@@ -66,7 +64,11 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 
-	cfg, err := loadConfig(filepath.Join(root, "canvas.json"))
+	cfg, err := course.Load(filepath.Join(root, course.File))
+	if err != nil {
+		return err
+	}
+	kinds, err := cfg.Kinds()
 	if err != nil {
 		return err
 	}
@@ -79,11 +81,11 @@ func run(ctx context.Context, args []string) error {
 		return err
 	}
 
-	s, err := syncer.New(canvas.New(cfg.BaseURL, token), cfg.CourseID, root, os.Stdout)
+	s, err := syncer.New(canvas.New(cfg.Canvas.BaseURL, token), cfg.Canvas.CourseID, root, os.Stdout)
 	if err != nil {
 		return err
 	}
-	s.DryRun, s.Force = dryRun, force
+	s.Kinds, s.DryRun, s.Force = kinds, dryRun, force
 
 	switch cmd {
 	case "status":
@@ -100,26 +102,9 @@ func run(ctx context.Context, args []string) error {
 		return nil
 	case "pull":
 		return s.Pull(ctx, paths)
-	case "push":
-		return s.Push(ctx, paths)
 	default:
-		return fmt.Errorf("unknown command %q (try canvas-sync help)", cmd)
+		return s.Push(ctx, paths)
 	}
-}
-
-func loadConfig(path string) (config, error) {
-	var cfg config
-	data, err := os.ReadFile(path)
-	if err != nil {
-		return cfg, err
-	}
-	if err := json.Unmarshal(data, &cfg); err != nil {
-		return cfg, fmt.Errorf("%s: %w", path, err)
-	}
-	if cfg.BaseURL == "" || cfg.CourseID == "" {
-		return cfg, fmt.Errorf("%s: base_url and course_id are required", path)
-	}
-	return cfg, nil
 }
 
 // relPaths makes command-line paths relative to the repository root, which

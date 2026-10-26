@@ -3,6 +3,7 @@ package resource
 import (
 	"encoding/json"
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 	"unicode"
@@ -27,23 +28,27 @@ type Field struct {
 // Kind describes one type of Canvas content. Pages and assignments differ
 // only in field names, so each is described as data rather than code; adding
 // another type (announcements, discussions) is a matter of adding a Kind.
+// Dir and Defaults may be overridden per course by .course.yml.
 type Kind struct {
-	Name      string  // singular name used in messages
-	Dir       string  // local directory, also the API collection segment
-	Wrapper   string  // key that wraps request bodies, e.g. "wiki_page"
-	IDField   string  // API field holding the stable numeric ID
-	BodyField string  // API field holding the HTML body
-	SlugField string  // API field used as the filename; empty derives it from the title
-	Fields    []Field // header fields; the first must be the title
+	Name       string  // singular name used in messages
+	Collection string  // API collection segment, e.g. "pages"
+	Dir        string  // local directory, relative to the course root
+	Wrapper    string  // key that wraps request bodies, e.g. "wiki_page"
+	IDField    string  // API field holding the stable numeric ID
+	BodyField  string  // API field holding the HTML body
+	SlugField  string  // API field used as the filename; empty derives it from the title
+	Fields     []Field // header fields; the first must be the title
+	Defaults   []KV    // header values used when a file omits the key
 }
 
 var Page = Kind{
-	Name:      "page",
-	Dir:       "pages",
-	Wrapper:   "wiki_page",
-	IDField:   "page_id",
-	BodyField: "body",
-	SlugField: "url",
+	Name:       "page",
+	Collection: "pages",
+	Dir:        "pages",
+	Wrapper:    "wiki_page",
+	IDField:    "page_id",
+	BodyField:  "body",
+	SlugField:  "url",
 	Fields: []Field{
 		{"title", "title", String},
 		{"published", "published", Bool},
@@ -53,11 +58,12 @@ var Page = Kind{
 }
 
 var Assignment = Kind{
-	Name:      "assignment",
-	Dir:       "assignments",
-	Wrapper:   "assignment",
-	IDField:   "id",
-	BodyField: "description",
+	Name:       "assignment",
+	Collection: "assignments",
+	Dir:        "assignments",
+	Wrapper:    "assignment",
+	IDField:    "id",
+	BodyField:  "description",
 	Fields: []Field{
 		{"title", "name", String},
 		{"published", "published", Bool},
@@ -73,17 +79,15 @@ var Assignment = Kind{
 var Kinds = []Kind{Page, Assignment}
 
 // Payload builds a create/update request body from a local file. Only fields
-// present in the header are sent, so settings managed in Canvas are left alone.
+// present in the header or in Defaults are sent, so settings managed in
+// Canvas are left alone.
 func (k Kind) Payload(d Doc) (map[string]any, error) {
 	obj := map[string]any{k.BodyField: d.Body}
-	for _, kv := range d.Meta {
-		f, ok := k.field(kv.Key)
-		if !ok {
-			return nil, fmt.Errorf("unknown %s field %q", k.Name, kv.Key)
-		}
-		v, err := f.encode(kv.Value)
+	// Header values come after the defaults so that they win.
+	for _, kv := range append(slices.Clone(k.Defaults), d.Meta...) {
+		f, v, err := k.encode(kv)
 		if err != nil {
-			return nil, fmt.Errorf("field %q: %w", kv.Key, err)
+			return nil, err
 		}
 		obj[f.API] = v
 	}
@@ -147,6 +151,28 @@ func Slugify(s string) string {
 		return "untitled"
 	}
 	return slug
+}
+
+// Validate checks that header keys exist and their values parse.
+func (k Kind) Validate(meta []KV) error {
+	for _, kv := range meta {
+		if _, _, err := k.encode(kv); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+func (k Kind) encode(kv KV) (Field, any, error) {
+	f, ok := k.field(kv.Key)
+	if !ok {
+		return f, nil, fmt.Errorf("unknown %s field %q", k.Name, kv.Key)
+	}
+	v, err := f.encode(kv.Value)
+	if err != nil {
+		return f, nil, fmt.Errorf("field %q: %w", kv.Key, err)
+	}
+	return f, v, nil
 }
 
 func (k Kind) field(key string) (Field, bool) {

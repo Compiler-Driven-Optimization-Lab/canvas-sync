@@ -1,24 +1,47 @@
-# cdol-infra-canvas
+# canvas-sync
 
-Content for the CDOL Computing Infrastructure Canvas course, plus
-`canvas-sync`, a small tool that keeps it in sync with Canvas.
+Keeps a Canvas course's pages and assignment descriptions in sync with raw
+HTML files in a git repository. Each course lives in its own repository
+with a `.course.yml` at its root; this repository holds only the tool and an
+example course in `examples/cdol-infra/`.
 
-## Layout
+## Course repository layout
 
 ```
-canvas.json           Canvas instance and course ID
+.course.yml           Canvas instance, course ID and content mappings
 pages/*.html          course pages
 assignments/*.html    assignment descriptions
 .canvas-state.json    written by canvas-sync; commit it
-cmd/, internal/       the tool
 ```
 
-Each content file is raw HTML with a metadata header:
+### `.course.yml`
+
+```yaml
+canvas:
+  base_url: https://canvas.ualberta.ca
+  course_id: 37629
+
+# Optional. Lists the content types to sync, keyed by Canvas collection.
+# When omitted, pages and assignments are both synced from pages/ and
+# assignments/.
+content:
+  pages:
+    dir: pages                 # local directory, relative to the repo root
+  assignments:
+    dir: assignments
+    defaults:                  # header values used when a file omits them
+      published: false
+```
+
+Unknown keys, unknown content types and invalid defaults are errors.
+
+### Content files
+
+Each file is raw HTML with a metadata header:
 
 ```html
 <!--canvas
 title: Lab 1: Slurm basics
-published: false
 points_possible: 10
 submission_types: online_upload
 due_at: 2026-11-20T23:59:00-07:00
@@ -26,24 +49,26 @@ due_at: 2026-11-20T23:59:00-07:00
 <p>The HTML body, sent to Canvas as-is.</p>
 ```
 
-Only the keys present in the header are sent, so anything you leave out
-(for example a due date set through the Canvas UI) is left alone. An empty
-value (`due_at:`) clears that field in Canvas.
+Only keys in the header or in `defaults` are sent, so anything else (for
+example a due date set through the Canvas UI) is left alone. Header values
+override defaults. An empty value (`due_at:`) clears that field in Canvas.
 
 | Kind | Keys |
 |---|---|
-| page | `title`, `published`, `front_page`, `editing_roles` |
-| assignment | `title`, `published`, `points_possible`, `grading_type`, `submission_types`, `due_at`, `unlock_at`, `lock_at` |
+| pages | `title`, `published`, `front_page`, `editing_roles` |
+| assignments | `title`, `published`, `points_possible`, `grading_type`, `submission_types`, `due_at`, `unlock_at`, `lock_at` |
 
 ## Usage
 
+Run from a course repository, or point at one with `-C`:
+
 ```sh
 export CANVAS_TOKEN=...          # Account > Settings > New access token
-go run ./cmd/canvas-sync status
-go run ./cmd/canvas-sync pull    # bring existing Canvas content into the repo
-go run ./cmd/canvas-sync push -n # preview
-go run ./cmd/canvas-sync push
-go run ./cmd/canvas-sync push pages/home.html
+canvas-sync status
+canvas-sync pull                 # bring existing Canvas content into the repo
+canvas-sync push -n              # preview
+canvas-sync push
+canvas-sync push -C ../other-course ../other-course/pages/home.html
 ```
 
 `status` reports each file as new locally, modified locally, modified in
@@ -58,8 +83,25 @@ assignment with the same title instead of creating a duplicate.
 
 Deletions are reported but never applied in either direction.
 
+## Running in CI
+
+In CI the course repository is the source of truth, so run `push -force`:
+
+```sh
+go build -o canvas-sync ./cmd/canvas-sync   # from a checkout of this repo
+CANVAS_TOKEN=$CANVAS_TOKEN ./canvas-sync push -force -C path/to/course
+```
+
+`push` updates `.canvas-state.json`. Commit it back if you want later runs
+to skip unchanged files. If you don't, later runs still converge: files
+changed since the committed state are pushed again, and new files are
+matched to the Canvas objects they created by title. The exception is a
+title changed before its state was committed: the old title no longer
+matches, so Canvas gets a duplicate.
+
 ## Adding a content type
 
 Content types are described as data in `internal/resource/kind.go`. Anything
 with the usual `/courses/:id/<collection>` list/get/create/update endpoints
-(discussions, announcements) can be added as another `Kind`.
+(discussions, announcements) can be added as another `Kind`, and is then
+available under `content:` in `.course.yml`.
