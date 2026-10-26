@@ -60,7 +60,18 @@ override defaults. An empty value (`due_at:`) clears that field in Canvas.
 
 ## Usage
 
-Run from a course repository, or point at one with `-C`:
+Start a course repository from any URL inside the course:
+
+```sh
+canvas-sync init -C my-course https://canvas.ualberta.ca/courses/37629
+```
+
+This writes `.course.yml` and the content directories. If `CANVAS_TOKEN`
+can read the course, it also records the course name and pulls the
+existing pages and assignments. Without access it leaves an empty scaffold;
+run `pull` once access works. Run `git init` in the new directory yourself.
+
+Then run from the course repository, or point at one with `-C`:
 
 ```sh
 export CANVAS_TOKEN=...          # Account > Settings > New access token

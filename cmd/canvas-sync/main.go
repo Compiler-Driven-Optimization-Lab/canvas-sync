@@ -17,8 +17,11 @@ import (
 )
 
 const usage = `usage: canvas-sync <command> [flags] [paths...]
+       canvas-sync init [-C dir] [-f] [course-url]
 
 commands:
+  init     scaffold a course repository; with a course URL and a token,
+           also pull the course's existing content
   status   show how local files differ from Canvas
   pull     write Canvas changes into local files
   push     upload local changes to Canvas
@@ -47,6 +50,9 @@ func run(ctx context.Context, args []string) error {
 		return nil
 	}
 	cmd, args := args[0], args[1:]
+	if cmd == "init" {
+		return runInit(ctx, args, os.Stdout)
+	}
 	if cmd != "status" && cmd != "pull" && cmd != "push" {
 		return fmt.Errorf("unknown command %q (try canvas-sync help)", cmd)
 	}

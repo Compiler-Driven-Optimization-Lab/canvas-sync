@@ -5,9 +5,11 @@ import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
 	"path"
 	"sort"
+	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
@@ -96,4 +98,48 @@ func (c *Config) Kinds() ([]resource.Kind, error) {
 		}
 	}
 	return kinds, nil
+}
+
+// ParseURL extracts the Canvas base URL and course ID from any URL inside a
+// course, such as https://canvas.example.edu/courses/123/pages/home.
+func ParseURL(raw string) (baseURL, courseID string, err error) {
+	u, err := url.Parse(raw)
+	if err != nil {
+		return "", "", err
+	}
+	if (u.Scheme != "https" && u.Scheme != "http") || u.Host == "" {
+		return "", "", fmt.Errorf("%q is not a Canvas course URL", raw)
+	}
+	parts := strings.Split(strings.Trim(u.Path, "/"), "/")
+	for i := 0; i+1 < len(parts); i++ {
+		if _, err := strconv.ParseUint(parts[i+1], 10, 64); parts[i] == "courses" && err == nil {
+			return u.Scheme + "://" + u.Host, parts[i+1], nil
+		}
+	}
+	return "", "", fmt.Errorf("%q does not contain /courses/<id>", raw)
+}
+
+// Template renders a commented .course.yml. name may be empty.
+func Template(baseURL, courseID, name string) []byte {
+	var b strings.Builder
+	if name != "" {
+		fmt.Fprintf(&b, "# %s\n", name)
+	}
+	fmt.Fprintf(&b, `canvas:
+  base_url: %s
+  course_id: %s
+
+# Content types to sync, keyed by Canvas collection. Remove an entry to stop
+# syncing that type. Each takes a local dir and optional header defaults:
+#
+#   assignments:
+#     dir: assignments
+#     defaults:
+#       published: false
+content:
+`, baseURL, courseID)
+	for _, k := range resource.Kinds {
+		fmt.Fprintf(&b, "  %s:\n    dir: %s\n", k.Collection, k.Dir)
+	}
+	return []byte(b.String())
 }

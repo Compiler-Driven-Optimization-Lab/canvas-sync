@@ -80,3 +80,31 @@ func TestLoadErrors(t *testing.T) {
 		}
 	}
 }
+
+func TestParseURL(t *testing.T) {
+	for raw, want := range map[string][2]string{
+		"https://canvas.ualberta.ca/courses/37629":                {"https://canvas.ualberta.ca", "37629"},
+		"https://canvas.ualberta.ca/courses/37629/pages/home?x=1": {"https://canvas.ualberta.ca", "37629"},
+		"https://canvas.ualberta.ca/api/v1/courses/37629/pages":   {"https://canvas.ualberta.ca", "37629"},
+	} {
+		base, id, err := ParseURL(raw)
+		if err != nil || base != want[0] || id != want[1] {
+			t.Errorf("ParseURL(%q) = %q, %q, %v", raw, base, id, err)
+		}
+	}
+	for _, raw := range []string{"canvas.ualberta.ca/courses/1", "https://canvas.ualberta.ca/courses/abc", "https://canvas.ualberta.ca/"} {
+		if _, _, err := ParseURL(raw); err == nil {
+			t.Errorf("ParseURL(%q) succeeded", raw)
+		}
+	}
+}
+
+func TestTemplateLoads(t *testing.T) {
+	c, err := load(t, string(Template("https://canvas.ualberta.ca", "37629", "CDOL Infrastructure")))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if kinds, _ := c.Kinds(); c.Canvas.CourseID != "37629" || len(kinds) != len(resource.Kinds) {
+		t.Errorf("config = %+v", c)
+	}
+}
