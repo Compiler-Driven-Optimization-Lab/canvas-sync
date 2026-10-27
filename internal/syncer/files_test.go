@@ -135,3 +135,15 @@ func TestPruneDeletesModulesFirst(t *testing.T) {
 		t.Errorf("deleted in order %v", log)
 	}
 }
+
+func TestPointerOID(t *testing.T) {
+	oid := strings.Repeat("ab", 32)
+	if got := pointerOID([]byte("version https://git-lfs.github.com/spec/v1\noid sha256:" + oid + "\nsize 12\n")); got != oid {
+		t.Errorf("pointerOID = %q", got)
+	}
+	for _, not := range []string{"%PDF-1.4", "version https://git-lfs.github.com/spec/v1\noid sha256:short\n"} {
+		if got := pointerOID([]byte(not)); got != "" {
+			t.Errorf("pointerOID(%q) = %q", not, got)
+		}
+	}
+}

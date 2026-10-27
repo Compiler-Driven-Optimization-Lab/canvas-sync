@@ -63,7 +63,8 @@ type Item struct {
 	ID     string // Canvas ID; empty for files never pushed
 	Change Change
 
-	local  []byte       // contents to push (rendered for Markdown); nil when absent
+	local  []byte       // contents to push (rendered for Markdown); nil when absent or not read
+	hash   string       // hash of local
 	remote *kind.Remote // nil when absent from Canvas
 	order  int          // the target's position, the order items are synced in
 }
@@ -88,6 +89,7 @@ type Syncer struct {
 	noGit      bool            // no git repository, so nothing is ignored
 	refs       refIndex        // synced files with a Canvas object, for kind.Linker
 	linked     map[string]bool // plain files that rendered content links to
+	lfs        map[string]string // hashes of unchanged Git LFS files, see lfsHashes
 	pushing    bool            // links must resolve to uploaded files
 }
 
@@ -161,6 +163,7 @@ func (s *Syncer) Status(ctx context.Context, paths []string) ([]Item, error) {
 // scan is Status with every item.
 func (s *Syncer) scan(ctx context.Context, paths []string) ([]Item, error) {
 	clear(s.refs)
+	s.lfs = s.lfsHashes()
 	local, err := s.Files()
 	if err != nil {
 		return nil, err
@@ -300,11 +303,16 @@ func (s *Syncer) targetStatus(t kind.Target, remotes []kind.Remote, files []stri
 		if ignored[p] {
 			continue
 		}
-		data, err := s.load(p, t.Kind)
-		if err != nil {
-			return nil, fmt.Errorf("%s: %w", p, err)
+		it := Item{Path: p, Target: t}
+		if h, ok := s.lfs[p]; ok && spec.Assets {
+			it.hash = h // read only to upload
+		} else {
+			data, err := s.load(p, t.Kind)
+			if err != nil {
+				return nil, fmt.Errorf("%s: %w", p, err)
+			}
+			it.local, it.hash = data, kind.Hash(data)
 		}
-		it := Item{Path: p, Target: t, local: data}
 		onDisk[p] = true
 		e := s.state.Entries[p]
 		if e == nil {
@@ -316,7 +324,7 @@ func (s *Syncer) targetStatus(t kind.Target, remotes []kind.Remote, files []stri
 		if it.remote != nil {
 			s.refs[p] = ref(t.Kind, e.ID, it.remote.Slug)
 		}
-		localChanged := kind.Hash(data) != e.Hash
+		localChanged := it.hash != e.Hash
 		_, located := t.Kind.(kind.Located)
 		switch {
 		case it.remote == nil:
@@ -721,6 +729,9 @@ func (s *Syncer) status(ctx context.Context, paths []string) ([]Item, error) {
 // same title already exists, in which case Force adopts and overwrites it.
 func (s *Syncer) pushNew(ctx context.Context, it Item, items []Item) error {
 	spec := it.Target.Kind.Spec()
+	if err := s.read(&it); err != nil {
+		return err
+	}
 	title, err := it.Target.Kind.Check(it.local)
 	if err != nil {
 		return fmt.Errorf("%s: %w", it.Path, err)
@@ -750,6 +761,19 @@ func (s *Syncer) pushNew(ctx context.Context, it Item, items []Item) error {
 	return s.push(ctx, it, "")
 }
 
+// read loads an item's contents when status did not need them.
+func (s *Syncer) read(it *Item) error {
+	if it.local != nil {
+		return nil
+	}
+	data, err := s.load(it.Path, it.Target.Kind)
+	if err != nil {
+		return fmt.Errorf("%s: %w", it.Path, err)
+	}
+	it.local = data
+	return nil
+}
+
 // push creates (id == "") or updates a Canvas object from a local file.
 func (s *Syncer) push(ctx context.Context, it Item, id string) error {
 	k := it.Target.Kind
@@ -761,6 +785,9 @@ func (s *Syncer) push(ctx context.Context, it Item, id string) error {
 			return fmt.Errorf("%s: %w", it.Path, err)
 		}
 		it.local = data
+	}
+	if err := s.read(&it); err != nil {
+		return err
 	}
 	if _, err := k.Check(it.local); err != nil {
 		return fmt.Errorf("%s: %w", it.Path, err)
@@ -867,6 +894,21 @@ func (s *Syncer) pull(ctx context.Context, it Item) error {
 	return s.saveState()
 }
 
+// head reads the start of a file.
+func (s *Syncer) head(p string) ([]byte, error) {
+	f, err := os.Open(s.abs(p))
+	if err != nil {
+		return nil, err
+	}
+	defer f.Close()
+	buf := make([]byte, 1024)
+	n, err := io.ReadFull(f, buf)
+	if err == io.ErrUnexpectedEOF || err == io.EOF {
+		err = nil
+	}
+	return buf[:n], err
+}
+
 func (s *Syncer) abs(p string) string {
 	return filepath.Join(s.Root, filepath.FromSlash(p))
 }
@@ -937,7 +979,13 @@ func (s *Syncer) Check() []error {
 				continue
 			}
 			content[p] = true
-			data, err := s.load(p, t.Kind)
+			var data []byte
+			var err error
+			if spec.Assets {
+				data, err = s.head(p) // enough to tell an LFS pointer
+			} else {
+				data, err = s.load(p, t.Kind)
+			}
 			if err == nil {
 				_, err = t.Kind.Check(data)
 			}
