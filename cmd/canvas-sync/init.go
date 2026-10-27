@@ -27,8 +27,9 @@ one of its pages. When CANVAS_TOKEN can read the course, init also records
 the course's name and assignment groups and pulls all of its content, so a
 course built in Canvas becomes a repository in one step: each module
 becomes a directory under modules/ holding its module.yml and its content,
-and content in no module goes in unfiled/. Without a URL, or without
-access, init writes a template to fill in.
+and content in no module goes in unfiled/. Files (PDFs, images) are not
+downloaded; run "canvas-sync pull --files" for them. Without a URL, or
+without access, init writes a template to fill in.
 
 init does not run git init.`,
 		Example: `  canvas-sync init -C my-course https://canvas.example.edu/courses/123

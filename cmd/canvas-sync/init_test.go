@@ -37,6 +37,12 @@ func fakeCourse(t *testing.T) *httptest.Server {
 	mux.HandleFunc("/api/v1/courses/7/modules/3/items", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `[{"id": 30, "type": "SubHeader", "title": "Start", "indent": 0, "published": true}, {"id": 31, "type": "Page", "page_url": "welcome", "indent": 1}]`)
 	})
+	mux.HandleFunc("/api/v1/courses/7/folders", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[{"id": 1, "full_name": "course files", "parent_folder_id": null}, {"id": 2, "full_name": "course files/modules/week-1", "parent_folder_id": 1}]`)
+	})
+	mux.HandleFunc("/api/v1/courses/7/files", func(w http.ResponseWriter, r *http.Request) {
+		fmt.Fprint(w, `[{"id": 40, "display_name": "notes.pdf", "folder_id": 2, "modified_at": "t1", "size": 9}]`)
+	})
 	mux.HandleFunc("/api/v1/courses/7/assignment_groups", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `[{"id": 2, "name": "Quizzes", "position": 2, "group_weight": 40, "rules": {"drop_lowest": 1}}, {"id": 1, "name": "Labs", "position": 1, "group_weight": 60, "rules": {}}]`)
 	})
@@ -79,6 +85,9 @@ func TestInitImportsCourse(t *testing.T) {
 	}
 	if _, err := os.Stat(filepath.Join(root, ".canvas-state.json")); err != nil {
 		t.Error(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, "modules", "week-1", "notes.pdf")); err == nil {
+		t.Error("init downloaded a file without pull --files")
 	}
 
 	// A second init must not clobber the configuration.

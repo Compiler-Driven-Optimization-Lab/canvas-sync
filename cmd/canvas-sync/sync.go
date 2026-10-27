@@ -17,7 +17,8 @@ considered. Paths are relative to the current directory, or to the course
 repository when the current directory is outside it.`
 
 func (a *app) statusCmd() *cobra.Command {
-	return &cobra.Command{
+	var allFiles bool
+	cmd := &cobra.Command{
 		Use:   "status [path...]",
 		Short: "Show how local files differ from Canvas",
 		Long: `Show each file that differs from Canvas since the last sync:
@@ -30,6 +31,9 @@ func (a *app) statusCmd() *cobra.Command {
   deleted locally     push --prune deletes it in Canvas
   only in Canvas      pull adds the file
   deleted in Canvas   push --force recreates it
+
+Plain files (PDFs, images, slides) only in Canvas are shown only with
+--files, since files are pushed and not pulled.
 
 Assignment groups listed under grading: in course.yml that differ from
 Canvas are shown as "differs" (push updates Canvas), and groups only in
@@ -47,6 +51,7 @@ Canvas as "only in Canvas" (push --prune deletes them when empty).
 			if err != nil {
 				return err
 			}
+			s.syncer.AllFiles = allFiles
 			items, err := s.syncer.Status(cmd.Context(), paths)
 			if err != nil {
 				return err
@@ -72,10 +77,12 @@ Canvas as "only in Canvas" (push --prune deletes them when empty).
 			return nil
 		},
 	}
+	cmd.Flags().BoolVar(&allFiles, "files", false, "also show plain files that are only in Canvas")
+	return cmd
 }
 
 func (a *app) pullCmd() *cobra.Command {
-	var dryRun, force bool
+	var dryRun, force, allFiles bool
 	cmd := &cobra.Command{
 		Use:   "pull [path...]",
 		Short: "Write changes made in Canvas into local files",
@@ -88,9 +95,16 @@ module.yml files only with --force, since they are written by hand.
 New content goes in the directory of the first module that lists it, and
 in unfiled/ when no module does; new modules become directories under
 modules/. course.yml is never changed.
+
+Plain files (PDFs, images, slides) are pushed, not pulled: the repository
+is their source. --files also downloads them: files only in Canvas, and
+files changed in Canvas (over local edits only with --force). A file in
+the Canvas folder modules/week-1 goes in modules/week-1/, and any other
+file in unfiled/ under its folder's path.
 ` + pathsHelp,
 		Example: `  canvas-sync pull
-  canvas-sync pull --dry-run modules/week-1`,
+  canvas-sync pull --dry-run modules/week-1
+  canvas-sync pull --files --dry-run   # what downloading Canvas's files would add`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, err := a.open(cmd)
 			if err != nil {
@@ -101,12 +115,13 @@ modules/. course.yml is never changed.
 			if err != nil {
 				return err
 			}
-			s.syncer.DryRun, s.syncer.Force = dryRun, force
+			s.syncer.DryRun, s.syncer.Force, s.syncer.AllFiles = dryRun, force, allFiles
 			return s.syncer.Pull(cmd.Context(), paths)
 		},
 	}
 	cmd.Flags().BoolVarP(&dryRun, "dry-run", "n", false, "show what would be pulled without writing anything")
 	cmd.Flags().BoolVarP(&force, "force", "f", false, "overwrite local edits and untracked files with Canvas's version")
+	cmd.Flags().BoolVar(&allFiles, "files", false, "also download plain files (PDFs, images) from Canvas")
 	return cmd
 }
 
@@ -120,6 +135,10 @@ Canvas since the last sync is never overwritten unless --force is given;
 --force also adopts an existing Canvas object with the same title instead
 of creating a duplicate. Files deleted locally are deleted in Canvas only
 with --prune.
+
+Plain files under modules/ and unfiled/ (PDFs, images, slides) are
+uploaded to the Canvas folder of the same path (unfiled/ being the top
+folder), before the content that links to them.
 
 Assignment groups listed under grading: in course.yml are created and
 updated first, so content can join them; --prune also deletes empty groups

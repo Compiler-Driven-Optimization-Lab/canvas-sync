@@ -13,6 +13,7 @@ import (
 
 	"go.yaml.in/yaml/v3"
 
+	"cdol-infra-canvas/internal/files"
 	"cdol-infra-canvas/internal/grading"
 	"cdol-infra-canvas/internal/kind"
 	"cdol-infra-canvas/internal/modules"
@@ -57,8 +58,9 @@ type Content struct {
 
 // Kinds returns every kind canvas-sync knows, in sync order.
 func Kinds() []kind.Kind {
-	// Modules come last: they refer to the other kinds' content.
-	return []kind.Kind{resource.Page, resource.Assignment, resource.Discussion, quiztext.New(), modules.New()}
+	// Files come first, since content links to them, and modules last:
+	// they refer to the other kinds' content.
+	return []kind.Kind{files.New(), resource.Page, resource.Assignment, resource.Discussion, quiztext.New(), modules.New()}
 }
 
 func Load(file string) (*Config, error) {
