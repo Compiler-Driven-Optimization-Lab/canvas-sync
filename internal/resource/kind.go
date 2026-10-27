@@ -55,6 +55,10 @@ type Kind struct {
 	Fields     []Field // header fields; the first must be the title
 	Defaults   []KV    // header values used when a file omits the key
 
+	// EditorField holds the user who last edited (or wrote) an object,
+	// for types students can change; see kind.Editor.
+	EditorField string
+
 	// VersionField changes on every edit in Canvas. When empty, the synced
 	// fields themselves are hashed, for types that report no update time.
 	VersionField string
@@ -82,6 +86,7 @@ var Page = Kind{
 	BodyField:    "body",
 	SlugField:    "url",
 	VersionField: "updated_at",
+	EditorField:  "last_edited_by",
 	Fields: []Field{
 		{"title", "title", String},
 		{"published", "published", Bool},
@@ -130,14 +135,15 @@ var Assignment = Kind{
 // A graded discussion's points and due date belong to its assignment;
 // setting either makes the discussion graded.
 var Discussion = Kind{
-	Key:        "discussions",
-	Name:       "discussion",
-	Collection: "discussion_topics",
-	Suffix:     "discussion",
-	ModuleType: "Discussion",
-	Link:       "discussion_topics/{id}",
-	IDField:    "id",
-	BodyField:  "message",
+	Key:         "discussions",
+	Name:        "discussion",
+	Collection:  "discussion_topics",
+	Suffix:      "discussion",
+	ModuleType:  "Discussion",
+	Link:        "discussion_topics/{id}",
+	EditorField: "author",
+	IDField:     "id",
+	BodyField:   "message",
 	Fields: []Field{
 		{"title", "title", String},
 		{"published", "published", Bool},
@@ -258,6 +264,23 @@ func (k Kind) resolveGroups(ctx context.Context, c *canvas.Client, course string
 		setPath(obj, f.API, json.Number(id))
 	}
 	return nil
+}
+
+// EditedBy returns who last edited an object, for kinds with an
+// EditorField, and "" for the others, which only staff can change.
+func (k Kind) EditedBy(ctx context.Context, c *canvas.Client, course, id string) (string, error) {
+	if k.EditorField == "" {
+		return "", nil
+	}
+	obj, err := c.Get(ctx, k.path(course, id))
+	if err != nil {
+		return "", err
+	}
+	user, _ := obj[k.EditorField].(map[string]any)
+	if user["id"] == nil {
+		return "", nil
+	}
+	return fmt.Sprint(user["id"]), nil
 }
 
 func (k Kind) Fetch(ctx context.Context, c *canvas.Client, course, id string) ([]byte, error) {

@@ -93,7 +93,7 @@ Canvas as "only in Canvas" (push --prune deletes them when empty).
 }
 
 func (a *app) pullCmd() *cobra.Command {
-	var dryRun, force, allFiles bool
+	var dryRun, force, allFiles, staffOnly bool
 	cmd := &cobra.Command{
 		Use:   "pull [path...]",
 		Short: "Write changes made in Canvas into local files",
@@ -112,6 +112,11 @@ is their source. --files also downloads them: files only in Canvas, and
 files changed in Canvas (over local edits only with --force). A file in
 the Canvas folder modules/week-1 goes in modules/week-1/, and any other
 file in unfiled/ under its folder's path.
+
+--staff-only leaves alone changes made in Canvas by anyone who is not a
+teacher, TA or designer in the course: a page students may edit, or a
+discussion a student started. It suits pulling in CI, where no one
+reviews each change before it lands.
 ` + pathsHelp,
 		Example: `  canvas-sync pull
   canvas-sync pull --dry-run modules/week-1
@@ -126,13 +131,14 @@ file in unfiled/ under its folder's path.
 			if err != nil {
 				return err
 			}
-			s.syncer.DryRun, s.syncer.Force, s.syncer.AllFiles = dryRun, force, allFiles
+			s.syncer.DryRun, s.syncer.Force, s.syncer.AllFiles, s.syncer.StaffOnly = dryRun, force, allFiles, staffOnly
 			return s.syncer.Pull(cmd.Context(), paths)
 		},
 	}
 	cmd.Flags().BoolVarP(&dryRun, "dry-run", "n", false, "show what would be pulled without writing anything")
 	cmd.Flags().BoolVarP(&force, "force", "f", false, "overwrite local edits and untracked files with Canvas's version")
 	cmd.Flags().BoolVar(&allFiles, "files", false, "also download plain files (PDFs, images) from Canvas")
+	cmd.Flags().BoolVar(&staffOnly, "staff-only", false, "leave alone changes made in Canvas by people who are not course staff")
 	return cmd
 }
 

@@ -225,6 +225,14 @@ type Located interface {
 	CheckAttributes(attrs map[string]string) error
 }
 
+// Editor is implemented by kinds whose objects people other than the
+// course's staff can change in Canvas, such as pages students may edit and
+// discussions they may start. EditedBy returns the Canvas user ID of who
+// last edited (or wrote) an object, "" when Canvas does not say.
+type Editor interface {
+	EditedBy(ctx context.Context, c *canvas.Client, course, id string) (string, error)
+}
+
 // LocatedFile is a file of a Located kind to push.
 type LocatedFile struct {
 	ID    string            // the object's, empty to create one

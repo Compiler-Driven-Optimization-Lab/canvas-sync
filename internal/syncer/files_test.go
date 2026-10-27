@@ -5,7 +5,11 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"net/http"
+	"net/http/httptest"
+	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"testing"
 
@@ -184,5 +188,60 @@ func TestFileAttributes(t *testing.T) {
 	writeFile(t, root, "modules/w/bad.pdf", "%PDF-1.4\n")
 	if problems := fmt.Sprint(s.Check()); !strings.Contains(problems, "bad.pdf: canvas-access is published, hidden or unpublished") {
 		t.Errorf("problems: %s", problems)
+	}
+}
+
+// edited is a kind whose two objects changed in Canvas, by the users in
+// by, keyed by object ID.
+type edited struct {
+	by map[string]string
+}
+
+func (edited) Spec() kind.Spec {
+	return kind.Spec{Key: "notes", Name: "note", Suffix: "note", Ext: ".txt"}
+}
+func (edited) List(context.Context, *canvas.Client, string) ([]kind.Remote, error) {
+	return []kind.Remote{{ID: "1", Version: "v2"}, {ID: "2", Version: "v2"}}, nil
+}
+func (edited) Fetch(_ context.Context, _ *canvas.Client, _, id string) ([]byte, error) {
+	return []byte("from Canvas " + id), nil
+}
+func (edited) Push(context.Context, *canvas.Client, string, string, []byte) (kind.Pushed, error) {
+	return kind.Pushed{}, nil
+}
+func (edited) Delete(context.Context, *canvas.Client, string, string) error { return nil }
+func (edited) Check([]byte) (string, error)                                 { return "", nil }
+func (e edited) EditedBy(_ context.Context, _ *canvas.Client, _, id string) (string, error) {
+	return e.by[id], nil
+}
+
+// pull --staff-only leaves alone what someone other than staff changed.
+func TestPullStaffOnly(t *testing.T) {
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path != "/api/v1/courses/1/users" || len(r.URL.Query()["enrollment_type[]"]) != 3 {
+			http.NotFound(w, r)
+			return
+		}
+		w.Write([]byte(`[{"id": 10}]`))
+	}))
+	defer srv.Close()
+	root := t.TempDir()
+	writeFile(t, root, "a.note.txt", "local a")
+	writeFile(t, root, "b.note.txt", "local b")
+	var out bytes.Buffer
+	s, err := New(canvas.New(srv.URL, "token"), "1", root, []kind.Target{{Kind: edited{by: map[string]string{"1": "10", "2": "99"}}}}, &out)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.state.Entries["a.note.txt"] = &Entry{Kind: "notes", ID: "1", Hash: kind.Hash([]byte("local a")), Version: "v1"}
+	s.state.Entries["b.note.txt"] = &Entry{Kind: "notes", ID: "2", Hash: kind.Hash([]byte("local b")), Version: "v1"}
+	s.StaffOnly = true
+	if err := s.Pull(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	a, _ := os.ReadFile(filepath.Join(root, "a.note.txt"))
+	b, _ := os.ReadFile(filepath.Join(root, "b.note.txt"))
+	if string(a) != "from Canvas 1" || string(b) != "local b" || !strings.Contains(out.String(), "b.note.txt: last changed in Canvas by user 99, who is not course staff") {
+		t.Errorf("a = %q, b = %q, output:\n%s", a, b, out.String())
 	}
 }

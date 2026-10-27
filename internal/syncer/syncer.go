@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"io"
 	"io/fs"
+	"net/url"
 	"os"
 	"path"
 	"path/filepath"
@@ -105,6 +106,10 @@ type Syncer struct {
 	// AllFiles lets status and pull include plain files that are only in
 	// Canvas, and pull overwrite plain files; otherwise they only push.
 	AllFiles bool
+	// StaffOnly makes pull leave alone objects last edited (or written)
+	// in Canvas by someone who is not a teacher, TA or designer in the
+	// course, such as a page students may edit (see kind.Editor).
+	StaffOnly bool
 
 	state      *State
 	stateDirty bool              // entries were dropped from state but not yet saved
@@ -117,6 +122,7 @@ type Syncer struct {
 	// unresolved lists, by pushed file, the files it links to that had no
 	// Canvas object yet.
 	unresolved map[string][]string
+	staff      map[string]bool // user IDs of the course's staff, once loaded
 }
 
 // refIndex implements kind.Index.
@@ -654,6 +660,16 @@ func (s *Syncer) Pull(ctx context.Context, paths []string) error {
 			}
 			continue
 		}
+		if s.StaffOnly && (it.Change == RemoteModified || it.Change == Conflict || it.Change == RemoteNew) {
+			by, err := s.nonStaffEditor(ctx, it)
+			if err != nil {
+				return fmt.Errorf("%s: %w", it.Path, err)
+			}
+			if by != "" {
+				s.skip(it, "last changed in Canvas by user %s, who is not course staff; review the change in Canvas", by)
+				continue
+			}
+		}
 		switch it.Change {
 		case RemoteModified, Conflict:
 			if md {
@@ -689,6 +705,34 @@ func (s *Syncer) Pull(ctx context.Context, paths []string) error {
 		}
 	}
 	return nil
+}
+
+// nonStaffEditor returns the Canvas user ID of who last changed an item's
+// object, when that is not one of the course's staff, and "" otherwise.
+func (s *Syncer) nonStaffEditor(ctx context.Context, it Item) (string, error) {
+	ed, ok := it.Target.Kind.(kind.Editor)
+	if !ok {
+		return "", nil
+	}
+	by, err := ed.EditedBy(ctx, s.Client, s.CourseID, it.ID)
+	if err != nil || by == "" {
+		return "", err
+	}
+	if s.staff == nil {
+		users, err := s.Client.List(ctx, "/api/v1/courses/"+url.PathEscape(s.CourseID)+
+			"/users?enrollment_type[]=teacher&enrollment_type[]=ta&enrollment_type[]=designer")
+		if err != nil {
+			return "", fmt.Errorf("listing the course's staff: %w", err)
+		}
+		s.staff = map[string]bool{}
+		for _, u := range users {
+			s.staff[fmt.Sprint(u["id"])] = true
+		}
+	}
+	if s.staff[by] {
+		return "", nil
+	}
+	return by, nil
 }
 
 // Push uploads local changes to Canvas. Edits made in Canvas since the last
