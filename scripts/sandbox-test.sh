@@ -28,10 +28,11 @@ api() {
 	curl -sS -f -H "Authorization: Bearer $CANVAS_TOKEN" -H 'Content-Type: application/json' "$@"
 }
 commit() { git -C "$work" add -A && git -C "$work" -c user.name=e2e -c user.email=e2e@localhost -c commit.gpgsign=false commit -qm "$1"; }
-# expect compares status with the expected lines (a here-document).
+# expect compares status, without its summary line, with the expected
+# lines (a here-document).
 expect() {
 	want=$(cat)
-	got=$(cs status 2>/dev/null)
+	got=$(cs status 2>/dev/null | sed '/^$/,$d')
 	[ "$got" = "$want" ] || fail "status after: $1
 --- want
 $want
@@ -46,6 +47,7 @@ cleanup() {
 		step "clean up"
 		for f in $created; do rm -f "$work/$f"; done
 		rm -f "$work/.canvasignore"
+		sed -i "/$tag/d" "$work/.gitattributes"
 		sed -i "/name: $tag group/d" "$work/course.yml"
 		# The first push deletes the content, the later ones its now-empty
 		# group, once Canvas has caught up with the deletions.
@@ -263,6 +265,58 @@ EOF
 	fail "the edit should update the matching question in place"
 api "$base/api/quiz/v1/courses/$course/quizzes/$quiz_id/items" | grep -q '80 ns' || fail "the edit should reach Canvas"
 commit "e2e question file"
+
+step "files: upload, link, replace, set access, move"
+pdf=$mdir/$tag-notes.pdf
+created="$created $pdf"
+printf '%%PDF-1.4\n%% %s v1\n%%%%EOF\n' "$tag" >"$work/$pdf"
+printf '\nRead [the notes](./%s).\n' "$(basename "$pdf")" >>"$work/$page"
+printf '  - content: %s\n    title: Notes\n' "$(basename "$pdf")" >>"$work/$module"
+echo "$pdf canvas-access=hidden" >>"$work/.gitattributes"
+cs check >/dev/null
+cs push 2>/dev/null
+expect "uploading a file" <<EOF
+everything is in sync
+EOF
+# file_info prints a file's ID, folder and access, and whether the page
+# links to it.
+file_info() {
+	id=$(python3 -c 'import json,sys;print(json.load(open(sys.argv[1]))["entries"][sys.argv[2]]["id"])' "$work/.canvas-state.json" "$1")
+	f=$(api "$base/api/v1/files/$id")
+	folder=$(api "$base/api/v1/folders/$(printf '%s' "$f" | python3 -c 'import json,sys;print(json.load(sys.stdin)["folder_id"])')" | python3 -c 'import json,sys;print(json.load(sys.stdin)["full_name"].replace(" ", "_"))')
+	access=$(printf '%s' "$f" | python3 -c 'import json,sys;d=json.load(sys.stdin);print("hidden" if d["hidden"] else "unpublished" if d["locked"] else "published")')
+	linked=$(api "$base/api/v1/courses/$course/pages/$(cs url "$page" | sed 's#.*/pages/##')" | grep -c "files/$id" || true)
+	echo "$id $folder $access $linked"
+}
+set -- $(file_info "$pdf")
+[ "$2 $3 $4" = "course_files/$mdir hidden 1" ] || fail "uploaded file: $*"
+first=$1
+printf '%%PDF-1.4\n%% %s v2\n%%%%EOF\n' "$tag" >"$work/$pdf"
+cs push 2>/dev/null
+expect "replacing the file" <<EOF
+everything is in sync
+EOF
+set -- $(file_info "$pdf")
+[ "$1" != "$first" ] && [ "$4" = 1 ] || fail "a replaced file gets a new ID, which the page links to: $*"
+second=$1
+sed -i "s#^$pdf canvas-access=hidden#$pdf canvas-access=unpublished#" "$work/.gitattributes"
+cs push 2>/dev/null
+set -- $(file_info "$pdf")
+[ "$1 $3" = "$second unpublished" ] || fail "changing access must not upload the file again: $*"
+moved=$mdir/docs/$(basename "$pdf")
+sed -i "s#^$pdf #$moved #" "$work/.gitattributes"
+cs mv "$work/$pdf" "$work/$moved" 2>/dev/null
+created=$(printf '%s' "$created" | sed "s#$pdf#$moved#")
+pdf=$moved
+grep -q "(./docs/$(basename "$pdf"))" "$work/$page" || fail "mv should rewrite the page's link"
+cs push 2>/dev/null
+expect "moving the file" <<EOF
+everything is in sync
+EOF
+set -- $(file_info "$pdf")
+[ "$1 $2" = "$second course_files/$mdir/docs" ] || fail "a moved file keeps its ID: $*"
+commit "files"
+echo "files ok"
 
 step ".canvasignore leaves files alone, even when pruning"
 echo "$assignment" >"$work/.canvasignore"
