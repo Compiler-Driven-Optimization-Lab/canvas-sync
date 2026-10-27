@@ -7,7 +7,10 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	"mime/multipart"
 	"net/http"
+	"net/url"
+	"sort"
 	"strings"
 	"time"
 )
@@ -197,4 +200,95 @@ func (c *Client) Download(ctx context.Context, rawURL string, w io.Writer) error
 	}
 	_, err = io.Copy(w, resp.Body)
 	return err
+}
+
+// Upload stores a file in a course's files: data named name, in the folder
+// at folderPath from the course's root folder (created as needed),
+// replacing a file of the same name there. It returns the new file, whose
+// ID differs from the one it replaces; Canvas points module items and
+// links at the new file.
+func (c *Client) Upload(ctx context.Context, course, folderPath, name, contentType string, data []byte) (Object, error) {
+	pre, err := c.Post(ctx, "/api/v1/courses/"+url.PathEscape(course)+"/files", map[string]any{
+		"name": name, "size": len(data), "content_type": contentType,
+		"parent_folder_path": folderPath, "on_duplicate": "overwrite",
+	})
+	if err != nil {
+		return nil, err
+	}
+	uploadURL, _ := pre["upload_url"].(string)
+	params, _ := pre["upload_params"].(map[string]any)
+	fileParam, _ := pre["file_param"].(string)
+	if uploadURL == "" {
+		return nil, fmt.Errorf("uploading %s: Canvas gave no upload URL", name)
+	}
+	if fileParam == "" {
+		fileParam = "file"
+	}
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	keys := make([]string, 0, len(params))
+	for k := range params {
+		keys = append(keys, k)
+	}
+	sort.Strings(keys)
+	for _, k := range keys {
+		if err := form.WriteField(k, fmt.Sprint(params[k])); err != nil {
+			return nil, err
+		}
+	}
+	part, err := form.CreateFormFile(fileParam, name)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := part.Write(data); err != nil {
+		return nil, err
+	}
+	if err := form.Close(); err != nil {
+		return nil, err
+	}
+	// The upload URL carries its own credentials, and may be another host
+	// (Canvas's file store), so the token is not sent.
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, uploadURL, &body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	client := &http.Client{
+		Transport:     c.HTTP.Transport,
+		CheckRedirect: func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse },
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	respBody, err := io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	location := resp.Header.Get("Location")
+	switch {
+	case resp.StatusCode >= 300 && resp.StatusCode < 400:
+		// Local storage confirms the upload when its Location is fetched.
+	case resp.StatusCode >= 200 && resp.StatusCode < 300:
+		var obj Object
+		dec := json.NewDecoder(bytes.NewReader(respBody))
+		dec.UseNumber()
+		if err := dec.Decode(&obj); err == nil {
+			if _, ok := obj["id"]; ok {
+				return obj, nil
+			}
+			if l, ok := obj["location"].(string); ok {
+				location = l
+			}
+		}
+	default:
+		return nil, &Error{Method: http.MethodPost, URL: uploadURL, Status: resp.StatusCode, Body: string(respBody)}
+	}
+	if !strings.HasPrefix(location, c.BaseURL+"/") {
+		return nil, fmt.Errorf("uploading %s: unexpected confirmation location %q", name, location)
+	}
+	var obj Object
+	_, err = c.do(ctx, http.MethodGet, location, nil, &obj)
+	return obj, err
 }
