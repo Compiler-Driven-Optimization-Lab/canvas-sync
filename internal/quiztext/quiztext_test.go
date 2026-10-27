@@ -2,6 +2,7 @@ package quiztext
 
 import (
 	"encoding/json"
+	"fmt"
 	"math"
 	"os"
 	"path/filepath"
@@ -662,5 +663,32 @@ func TestDefaultTitle(t *testing.T) {
 		if got := defaultTitle(text); got != want {
 			t.Errorf("defaultTitle(%q) = %q, want %q", text, got, want)
 		}
+	}
+}
+
+// A question file's ./ links are relative to it, not to the quiz.
+func TestIncludedQuestionLinks(t *testing.T) {
+	root := t.TempDir()
+	if err := os.MkdirAll(filepath.Join(root, "bank", "caches"), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(filepath.Join(root, "bank", "caches", "q.question.md"), []byte("1.  See ![x](./fig.png).\n____\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := render.New(root, render.Config{}, render.Course{})
+	var asked []string
+	quizR := r.In("modules/week-1", func(p string, image bool) (string, bool, error) {
+		asked = append(asked, p)
+		return "/courses/1/files/3/preview", true, nil
+	})
+	q, err := Parse([]byte("Quiz title: Q\n1.  Own ![y](./own.png)\n____\n\nInclude: bank/caches/q.question.md\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := Build(q, quizR); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(asked) != "[modules/week-1/own.png bank/caches/fig.png]" {
+		t.Errorf("resolved %v", asked)
 	}
 }

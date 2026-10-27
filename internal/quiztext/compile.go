@@ -8,6 +8,7 @@ import (
 	"fmt"
 	"math"
 	"math/rand/v2"
+	"path"
 	"regexp"
 	"sort"
 	"strconv"
@@ -98,7 +99,12 @@ func Build(q *Quiz, r kind.Renderer) (newquiz.File, error) {
 
 	total := 0.0
 	for i, question := range q.Questions {
-		it, err := buildItem(i, question, q.Options, r)
+		qr := r
+		if question.File != "" {
+			// ./ links in a question file are relative to that file.
+			qr = r.In(path.Dir(question.File), nil)
+		}
+		it, err := buildItem(i, question, q.Options, qr)
 		if err != nil {
 			if question.File != "" {
 				return f, fmt.Errorf("%s: line %d: %w", question.File, question.Line, err)
