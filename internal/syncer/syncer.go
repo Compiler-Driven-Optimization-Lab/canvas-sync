@@ -3,7 +3,9 @@
 //
 // Content files may be anywhere in the repository; a file's name says its
 // kind (see kind.Spec). Content pulled from Canvas is written into the
-// directory of the first module that lists it, or into Unfiled.
+// directory of the first module that lists it, or into Unfiled. Other
+// files under modules/ and Unfiled, such as PDFs and images, are plain
+// files (kind.Spec.Assets): pushed, and pulled only with AllFiles.
 package syncer
 
 import (
@@ -20,12 +22,13 @@ import (
 	"strings"
 
 	"cdol-infra-canvas/internal/canvas"
+	"cdol-infra-canvas/internal/files"
 	"cdol-infra-canvas/internal/kind"
 	"cdol-infra-canvas/internal/modules"
 )
 
 // Unfiled is the directory pulled content that no module lists goes in.
-const Unfiled = "unfiled"
+const Unfiled = files.Unfiled
 
 type Change int
 
@@ -76,11 +79,16 @@ type Syncer struct {
 	DryRun   bool
 	Force    bool
 	Prune    bool // let push delete Canvas objects whose files were deleted
+	// AllFiles lets status and pull include plain files that are only in
+	// Canvas, and pull overwrite plain files; otherwise they only push.
+	AllFiles bool
 
 	state      *State
-	stateDirty bool     // entries were dropped from state but not yet saved
-	noGit      bool     // no git repository, so nothing is ignored
-	refs       refIndex // synced files with a Canvas object, for kind.Linker
+	stateDirty bool            // entries were dropped from state but not yet saved
+	noGit      bool            // no git repository, so nothing is ignored
+	refs       refIndex        // synced files with a Canvas object, for kind.Linker
+	linked     map[string]bool // plain files that rendered content links to
+	pushing    bool            // links must resolve to uploaded files
 }
 
 // refIndex implements kind.Index.
@@ -123,6 +131,7 @@ func New(client *canvas.Client, courseID, root string, targets []kind.Target, ou
 		Out:      out,
 		state:    state,
 		refs:     refIndex{},
+		linked:   map[string]bool{},
 	}
 	for _, t := range targets {
 		if l, ok := t.Kind.(kind.Linker); ok {
@@ -133,10 +142,26 @@ func New(client *canvas.Client, courseID, root string, targets []kind.Target, ou
 }
 
 // Status lists every item that differs from the last sync, limited to paths
-// when any are given (a path may be a file or a directory).
+// when any are given (a path may be a file or a directory). Plain files
+// only in Canvas are left out unless AllFiles is set.
 func (s *Syncer) Status(ctx context.Context, paths []string) ([]Item, error) {
+	items, err := s.scan(ctx, paths)
+	if err != nil {
+		return nil, err
+	}
+	shown := items[:0]
+	for _, it := range items {
+		if it.Change != RemoteNew || !it.Target.Kind.Spec().Assets || s.AllFiles {
+			shown = append(shown, it)
+		}
+	}
+	return shown, nil
+}
+
+// scan is Status with every item.
+func (s *Syncer) scan(ctx context.Context, paths []string) ([]Item, error) {
 	clear(s.refs)
-	files, err := s.Files()
+	local, err := s.Files()
 	if err != nil {
 		return nil, err
 	}
@@ -149,7 +174,7 @@ func (s *Syncer) Status(ctx context.Context, paths []string) ([]Item, error) {
 	fresh := s.place(remotes)
 	var items []Item
 	for i, t := range s.Targets {
-		targetItems, err := s.targetStatus(t, remotes[i], files[t.Kind.Spec().Key], fresh)
+		targetItems, err := s.targetStatus(t, remotes[i], local[t.Kind.Spec().Key], fresh)
 		if err != nil {
 			return nil, err
 		}
@@ -223,6 +248,12 @@ func (s *Syncer) place(remotes [][]kind.Remote) map[string]string {
 			if _, ok := tracked[spec.Key+"/"+r.ID]; ok {
 				continue
 			}
+			if r.Path != "" {
+				// The object's place says its path.
+				fresh[spec.Key+"/"+r.ID] = r.Path
+				taken[r.Path] = true
+				continue
+			}
 			c := kind.Ref{ModuleType: spec.ModuleType, ID: r.ID}
 			if spec.ModuleType == "Page" {
 				c = kind.Ref{ModuleType: "Page", Slug: r.Slug}
@@ -280,6 +311,7 @@ func (s *Syncer) targetStatus(t kind.Target, remotes []kind.Remote, files []stri
 			s.refs[p] = ref(t.Kind, e.ID, it.remote.Slug)
 		}
 		localChanged := kind.Hash(data) != e.Hash
+		_, located := t.Kind.(kind.Located)
 		switch {
 		case it.remote == nil:
 			it.Change = RemoteDeleted
@@ -289,6 +321,9 @@ func (s *Syncer) targetStatus(t kind.Target, remotes []kind.Remote, files []stri
 			it.Change = LocalModified
 		case it.remote.Version != e.Version:
 			it.Change = RemoteModified
+		case located && it.remote.Path != p:
+			// Moved locally, so push moves it in Canvas.
+			it.Change = LocalModified
 		}
 		items = append(items, it)
 	}
@@ -342,25 +377,87 @@ func (s *Syncer) targetStatus(t kind.Target, remotes []kind.Remote, files []stri
 // whose names start with a dot, keyed by kind. A kind that accepts Markdown
 // may have foo.page.md in place of foo.page.html, but not both.
 func (s *Syncer) Files() (map[string][]string, error) {
-	files := map[string][]string{}
+	found := map[string][]string{}
 	stems := map[string]string{}
+	assets := s.assets()
 	err := s.walk(func(p, name string) error {
+		matched := false
 		for _, t := range s.Targets {
 			spec := t.Kind.Spec()
 			ext, ok := spec.Match(name)
-			if !ok {
+			if spec.Assets || !ok {
 				continue
 			}
+			matched = true
 			stem := strings.TrimSuffix(p, ext)
 			if other, ok := stems[stem]; ok {
 				return fmt.Errorf("%s and %s describe the same %s; keep one", other, p, spec.Name)
 			}
 			stems[stem] = p
-			files[spec.Key] = append(files[spec.Key], p)
+			found[spec.Key] = append(found[spec.Key], p)
+		}
+		if !matched && assets != nil && s.isAsset(p, name) {
+			key := assets.Kind.Spec().Key
+			found[key] = append(found[key], p)
 		}
 		return nil
 	})
-	return files, err
+	return found, err
+}
+
+// assets returns the target of plain files, or nil when they are not
+// synced.
+func (s *Syncer) assets() *kind.Target {
+	for i, t := range s.Targets {
+		if t.Kind.Spec().Assets {
+			return &s.Targets[i]
+		}
+	}
+	return nil
+}
+
+// isAsset reports whether a file that no kind's name matches is a plain
+// file: under modules/ or Unfiled, not hidden, and not text meant to be
+// content (a Markdown, HTML or YAML file whose name gives no kind is a
+// mistake that Check warns about).
+func (s *Syncer) isAsset(p, name string) bool {
+	return files.Synced(p) && !strings.HasPrefix(name, ".") && !s.includable(name) &&
+		!slices.Contains([]string{".md", ".html", ".yml", ".yaml"}, path.Ext(name))
+}
+
+// fileLink resolves a link in rendered content to a plain file in the
+// repository (see kind.FileLinker). Before the file is uploaded the link
+// is a placeholder, which push replaces: push uploads files first and
+// renders content again before sending it.
+func (s *Syncer) fileLink(p string, image bool) (string, bool, error) {
+	assets := s.assets()
+	if assets == nil || !s.isAsset(p, path.Base(p)) {
+		return "", false, nil
+	}
+	if info, err := os.Stat(s.abs(p)); err != nil || !info.Mode().IsRegular() {
+		return "", false, nil
+	}
+	for _, t := range s.Targets {
+		if _, ok := t.Kind.Spec().Match(path.Base(p)); ok && !t.Kind.Spec().Assets {
+			return "", false, nil
+		}
+	}
+	s.linked[p] = true
+	id := ""
+	if e := s.state.Entries[p]; e != nil && e.Kind == assets.Kind.Spec().Key {
+		id = e.ID
+	}
+	if id == "" {
+		if s.pushing {
+			return "", false, fmt.Errorf("links to %s, which is not uploaded yet; push it first", p)
+		}
+		id = "new"
+	}
+	u := "/courses/" + s.CourseID + "/files/" + id
+	if image {
+		u += "/preview"
+	}
+	return u, true, nil
 }
 
 // walk calls fn with the repository path and name of every file outside
@@ -451,10 +548,11 @@ func (s *Syncer) load(p string, k kind.Kind) ([]byte, error) {
 	if s.Render == nil {
 		return nil, errors.New("markdown rendering is not configured")
 	}
+	r := s.Render.In(dir(p), s.fileLink)
 	if c, ok := k.(kind.Compiler); ok {
-		return c.Compile(data, s.Render)
+		return c.Compile(data, r)
 	}
-	return s.Render.Render(data)
+	return r.Render(data)
 }
 
 func isMarkdown(p string, spec kind.Spec) bool {
@@ -470,6 +568,13 @@ func (s *Syncer) Pull(ctx context.Context, paths []string) error {
 	}
 	for _, it := range items {
 		md := isMarkdown(it.Path, it.Target.Kind.Spec())
+		if it.Target.Kind.Spec().Assets && !s.AllFiles {
+			switch it.Change {
+			case RemoteModified, Conflict, LocalDeleted:
+				s.skip(it, "files are pushed, not pulled; pull --files to download it from Canvas")
+			}
+			continue
+		}
 		switch it.Change {
 		case RemoteModified, Conflict:
 			if md {
@@ -514,8 +619,29 @@ func (s *Syncer) Push(ctx context.Context, paths []string) error {
 	if err != nil {
 		return err
 	}
+	s.pushing = !s.DryRun
+	defer func() { s.pushing = false }()
+	// Plain files go first. A replaced file has a new ID, so content that
+	// links to it changes: look again before pushing the rest.
+	uploaded, err := s.pushItems(ctx, paths, items, true)
+	if err != nil {
+		return err
+	}
+	if uploaded && !s.DryRun {
+		if items, err = s.status(ctx, nil); err != nil {
+			return err
+		}
+	}
+	_, err = s.pushItems(ctx, paths, items, false)
+	return err
+}
+
+// pushItems pushes the items of plain files, or of everything else, and
+// reports whether it changed any.
+func (s *Syncer) pushItems(ctx context.Context, paths []string, items []Item, assets bool) (bool, error) {
+	changed := false
 	for _, it := range items {
-		if !matches(paths, it.Path) {
+		if !matches(paths, it.Path) || it.Target.Kind.Spec().Assets != assets {
 			continue
 		}
 		if it.Target.PullOnly {
@@ -524,6 +650,7 @@ func (s *Syncer) Push(ctx context.Context, paths []string) error {
 			}
 			continue
 		}
+		var err error
 		switch it.Change {
 		case LocalNew:
 			err = s.pushNew(ctx, it, items)
@@ -549,19 +676,22 @@ func (s *Syncer) Push(ctx context.Context, paths []string) error {
 			err = s.push(ctx, it, it.ID)
 		case LocalDeleted:
 			err = s.delete(ctx, it)
+		default:
+			continue
 		}
 		if err != nil {
-			return err
+			return changed, err
 		}
+		changed = true
 	}
-	return nil
+	return changed, nil
 }
 
 // status is Status for commands that write. It orders items by target, so
 // that content is synced before modules that refer to it, and persists the
 // removal of entries that are gone on both sides.
 func (s *Syncer) status(ctx context.Context, paths []string) ([]Item, error) {
-	items, err := s.Status(ctx, paths)
+	items, err := s.scan(ctx, paths)
 	if err != nil {
 		return nil, err
 	}
@@ -580,6 +710,10 @@ func (s *Syncer) pushNew(ctx context.Context, it Item, items []Item) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", it.Path, err)
 	}
+	_, located := it.Target.Kind.(kind.Located)
+	if located {
+		title = it.Path // a located object's title is its path
+	}
 	for _, other := range items {
 		if other.Target.Kind.Spec().Key != spec.Key || other.remote == nil || other.remote.Title != title {
 			continue
@@ -589,7 +723,11 @@ func (s *Syncer) pushNew(ctx context.Context, it Item, items []Item) error {
 			return nil
 		}
 		if !s.Force {
-			s.skip(it, "Canvas already has a %s titled %q; push --force to adopt and overwrite it", spec.Name, title)
+			if located {
+				s.skip(it, "Canvas already has a %s at this path; push --force to replace it", spec.Name)
+			} else {
+				s.skip(it, "Canvas already has a %s titled %q; push --force to adopt and overwrite it", spec.Name, title)
+			}
 			return nil
 		}
 		return s.push(ctx, it, other.ID)
@@ -600,6 +738,15 @@ func (s *Syncer) pushNew(ctx context.Context, it Item, items []Item) error {
 // push creates (id == "") or updates a Canvas object from a local file.
 func (s *Syncer) push(ctx context.Context, it Item, id string) error {
 	k := it.Target.Kind
+	located, isLocated := k.(kind.Located)
+	if !isLocated && !s.DryRun {
+		// Rendered again, now that the files it links to are uploaded.
+		data, err := s.load(it.Path, k)
+		if err != nil {
+			return fmt.Errorf("%s: %w", it.Path, err)
+		}
+		it.local = data
+	}
 	if _, err := k.Check(it.local); err != nil {
 		return fmt.Errorf("%s: %w", it.Path, err)
 	}
@@ -612,7 +759,13 @@ func (s *Syncer) push(ctx context.Context, it Item, id string) error {
 		return nil
 	}
 
-	res, err := k.Push(ctx, s.Client, s.CourseID, id, it.local)
+	var res kind.Pushed
+	var err error
+	if isLocated {
+		res, err = located.PushAt(ctx, s.Client, s.CourseID, id, it.Path, it.local)
+	} else {
+		res, err = k.Push(ctx, s.Client, s.CourseID, id, it.local)
+	}
 	for _, w := range res.Warnings {
 		s.warn("%s: %s", it.Path, w)
 	}
@@ -742,12 +895,13 @@ func matches(paths []string, p string) bool {
 }
 
 // Check validates every local file offline, without contacting Canvas:
-// headers, Markdown rendering, quiz compilation (question files included),
-// and that modules refer to files that exist. It returns one error per
-// problem, and warns about content a module's directory holds but the
-// module does not list, and about files there whose names give no kind.
+// headers, Markdown rendering and its links to files, quiz compilation
+// (question files included), and that modules refer to files that exist.
+// It returns one error per problem, and warns about content a module's
+// directory holds but the module does not list (or, for a plain file, no
+// page links to either), and about files there whose names give no kind.
 func (s *Syncer) Check() []error {
-	files, err := s.Files()
+	local, err := s.Files()
 	if err != nil {
 		return []error{err}
 	}
@@ -762,8 +916,8 @@ func (s *Syncer) Check() []error {
 	var moduleFiles []moduleFile
 	for _, t := range s.Targets {
 		spec := t.Kind.Spec()
-		ignored, _ := s.ignored(files[spec.Key])
-		for _, p := range files[spec.Key] {
+		ignored, _ := s.ignored(local[spec.Key])
+		for _, p := range local[spec.Key] {
 			if ignored[p] {
 				continue
 			}
@@ -786,6 +940,10 @@ func (s *Syncer) Check() []error {
 		}
 	}
 	problems = append(problems, s.checkIncludes()...)
+	var assetPaths []string
+	if a := s.assets(); a != nil {
+		assetPaths = local[a.Kind.Spec().Key]
+	}
 	listed := map[string]bool{}
 	for _, m := range moduleFiles {
 		refs, prereqs, err := modules.References(m.data)
@@ -810,7 +968,9 @@ func (s *Syncer) Check() []error {
 		for _, e := range entries {
 			p := path.Join(d, e.Name())
 			switch {
-			case e.IsDir() || p == m.path || listed[p] || s.includable(e.Name()):
+			case e.IsDir() || p == m.path || listed[p] || s.includable(e.Name()) || s.linked[p]:
+			case content[p] && slices.Contains(assetPaths, p):
+				s.warn("%s is in %s/ but neither its module.yml nor any page links to it", p, d)
 			case content[p]:
 				s.warn("%s is in %s/ but its module.yml does not list it", p, d)
 			case slices.Contains([]string{".md", ".html", ".yml", ".yaml"}, path.Ext(p)):
