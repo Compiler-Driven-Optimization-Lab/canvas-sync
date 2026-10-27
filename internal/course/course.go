@@ -49,9 +49,6 @@ type Config struct {
 }
 
 type Content struct {
-	// Dir is no longer used: content lives in module directories, named by
-	// kind (see kind.Spec). It is kept to explain that.
-	Dir string `yaml:"dir"`
 	// Mode is "sync" (the default) or "pull", which keeps the files up to
 	// date with Canvas but never pushes them.
 	Mode     string            `yaml:"mode"`
@@ -130,9 +127,6 @@ func (c *Config) Targets() ([]kind.Target, error) {
 		content, ok := c.Content[spec.Key]
 		if len(c.Content) > 0 && !ok {
 			continue
-		}
-		if content.Dir != "" {
-			return nil, fmt.Errorf("content.%s.dir: content now lives in module directories, its kind given by its file name (name.%s%s); remove dir, and run canvas-sync reorganize to move existing files", spec.Key, spec.Suffix, spec.Ext)
 		}
 		switch gk := k.(type) {
 		case resource.Kind:

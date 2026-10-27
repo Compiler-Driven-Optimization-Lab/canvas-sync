@@ -40,11 +40,6 @@ records the course name and assignment groups and pulls everything.
 Without access it writes only `course.yml`; run `pull` once access works.
 Run `git init` in the new directory yourself.
 
-A repository in the old layout (`pages/`, `assignments/`, `modules/x.yml`,
-...) is converted by `canvas-sync reorganize`, which moves every file with
-`git mv` along with its sync state, rewrites module files, and replaces
-assignment group IDs with names. Run it when `status` is clean.
-
 ### `course.yml`
 
 ```yaml
@@ -303,7 +298,7 @@ graded discussions, classic quizzes and New Quizzes join a group by name:
 creates and updates them before pushing content, and with `--prune` deletes
 groups that are not listed, unless they still hold assignments (Canvas
 would delete those too). Without `grading:`, groups are left as they are in
-Canvas and `group:` may name any of them. `init` and `reorganize` write
+Canvas and `group:` may name any of them. `init` writes
 the course's current groups.
 
 ## Markdown pages

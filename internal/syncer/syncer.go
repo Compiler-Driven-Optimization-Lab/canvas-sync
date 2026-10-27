@@ -771,26 +771,3 @@ func (s *Syncer) Check() []error {
 	}
 	return problems
 }
-
-// Rebase records every tracked file that differs from Canvas as in sync
-// with it, for after a migration that rewrote files without changing what
-// they say. It returns the paths it rebased.
-func (s *Syncer) Rebase(ctx context.Context) ([]string, error) {
-	items, err := s.status(ctx, nil)
-	if err != nil {
-		return nil, err
-	}
-	var rebased []string
-	for _, it := range items {
-		switch it.Change {
-		case LocalModified, RemoteModified, Conflict:
-			e := s.state.Entries[it.Path]
-			e.Hash, e.Version = kind.Hash(it.local), it.remote.Version
-			rebased = append(rebased, it.Path)
-		}
-	}
-	if s.DryRun {
-		return rebased, nil
-	}
-	return rebased, s.saveState()
-}

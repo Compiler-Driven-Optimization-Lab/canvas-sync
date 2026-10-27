@@ -72,7 +72,7 @@ func TestLoadErrors(t *testing.T) {
 		"unknown kind":    {base + "content:\n  quizes: {}\n", "unknown content type"},
 		"bad default key": {base + "content:\n  pages:\n    defaults:\n      publshed: true\n", "publshed"},
 		"bad default val": {base + "content:\n  pages:\n    defaults:\n      published: maybe\n", "published"},
-		"old dir":         {base + "content:\n  pages:\n    dir: pages\n", "canvas-sync reorganize"},
+		"old dir":         {base + "content:\n  pages:\n    dir: pages\n", "field dir not found"},
 		"unnamed group":   {base + "grading:\n  groups:\n    - weight: 10\n", "needs a name"},
 		"repeated group":  {base + "grading:\n  groups:\n    - name: A\n    - name: A\n", "listed twice"},
 		"bad mode":        {base + "content:\n  pages:\n    mode: push\n", "sync or pull"},
