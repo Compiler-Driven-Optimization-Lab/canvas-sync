@@ -22,13 +22,20 @@ flags=""
 [ "${CANVAS_SYNC_PRUNE:-false}" = true ] && flags="$flags --prune"
 
 # Files kept in Git LFS are pointers until fetched, and canvas-sync will
-# not upload a pointer. Fetch them when the repository uses LFS.
+# not upload a pointer. Fetch them when the repository uses LFS. Without
+# git-lfs, carry on if the checkout fetched them already (GitLab's runner
+# does), and stop if any is still a pointer.
 if grep -qs "filter=lfs" "$dir/.gitattributes"; then
-	if ! git lfs version >/dev/null 2>&1; then
-		echo "canvas-sync: the repository keeps files in Git LFS, but git-lfs is not installed" >&2
-		exit 1
+	if git lfs version >/dev/null 2>&1; then
+		git -C "$dir" lfs pull
+	else
+		git -C "$dir" ls-files ':(attr:filter=lfs)' | while IFS= read -r f; do
+			if head -c 43 "$dir/$f" | grep -q '^version https://git-lfs'; then
+				echo "canvas-sync: $f is a Git LFS pointer and git-lfs is not installed to fetch it" >&2
+				exit 1
+			fi
+		done
 	fi
-	git -C "$dir" lfs pull
 fi
 
 "$bin" -C "$dir" status

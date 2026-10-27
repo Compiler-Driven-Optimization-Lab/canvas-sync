@@ -1,13 +1,25 @@
-# .gitlab-ci.yml in a course repository. Set CANVAS_TOKEN (masked) and
-# CANVAS_SYNC_PUSH_TOKEN (a project access token with write_repository, so
-# that the sync state can be committed back) under Settings > CI/CD >
-# Variables.
+# .gitlab-ci.yml in a course repository: checks every change, previews
+# what a merge request would change in Canvas, publishes the default
+# branch, and (with a pipeline schedule) reports edits made in Canvas.
+#
+# Under Settings > CI/CD > Variables, add masked variables:
+#   CANVAS_TOKEN            a Canvas API token of a teacher in the course
+#   CANVAS_SYNC_PUSH_TOKEN  a project access token (Settings > Access tokens,
+#                           role Maintainer, scope write_repository), so
+#                           that publishing commits the sync state back
+# and under Settings > CI/CD > Job token permissions of the canvas-sync
+# project, allow this project, so that its jobs can clone canvas-sync.
+# For drift reports, add a schedule under Build > Pipeline schedules
+# (daily, on the default branch).
+stages: [test, deploy]
+
 include:
-  # As a CI/CD component, if canvas-sync is published to the catalog:
-  #   - component: $CI_SERVER_FQDN/GROUP/canvas-sync/canvas-sync@main
-  # Or straight from the project:
-  - project: GROUP/canvas-sync
-    ref: main
-    file: templates/canvas-sync.yml
+  # As a CI/CD component, pinned to a release of canvas-sync:
+  - component: $CI_SERVER_FQDN/cs/429/tooling/teaching-assistant/canvas-sync/canvas-sync@main
     inputs:
-      tool-repository: https://gitlab.example.com/GROUP/canvas-sync.git
+      tool-ref: main # the same version, which the jobs build
+      # prune: true  # delete Canvas objects whose files were deleted
+  # Or, on GitLab versions without components, straight from the project:
+  # - project: cs/429/tooling/teaching-assistant/canvas-sync
+  #   ref: main
+  #   file: templates/canvas-sync.yml

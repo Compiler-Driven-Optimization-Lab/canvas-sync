@@ -1,72 +1,137 @@
-# GitLab CI/CD component (or include) for publishing a course repository to
-# Canvas with canvas-sync: a preview job for merge requests and a publish
-# job for the default branch. See examples/ci/gitlab-ci.yml.
+# GitLab CI/CD component for managing a Canvas course from its repository
+# with canvas-sync. See examples/ci/gitlab-ci.yml for a course's
+# .gitlab-ci.yml.
+#
+#   canvas:build    builds canvas-sync once for the pipeline
+#   canvas:check    checks the course offline (headers, Markdown, quizzes,
+#                   modules, links to files); needs no token
+#   canvas:preview  on merge requests: what publishing would change
+#   canvas:publish  on the default branch: pushes to Canvas and commits the
+#                   sync state back
+#   canvas:drift    on scheduled pipelines: fails when the course was edited
+#                   in Canvas, so that the edits can be pulled or overwritten
+#
+# Variables, under Settings > CI/CD > Variables (masked):
+#   CANVAS_TOKEN            Canvas API token of a teacher in the course
+#   CANVAS_SYNC_PUSH_TOKEN  project access token with write_repository, to
+#                           commit the sync state (the job token cannot push);
+#                           without it, publish works but does not commit
+#
+# canvas-sync is cloned with the job token, so a private canvas-sync
+# project must allow the course project under Settings > CI/CD > Job token
+# permissions.
 spec:
   inputs:
     tool-repository:
-      description: Git URL of the canvas-sync repository to build.
+      default: $CI_SERVER_URL/cs/429/tooling/teaching-assistant/canvas-sync.git
+      description: HTTPS URL of the canvas-sync repository to build.
     tool-ref:
       default: main
-      description: Branch or tag of canvas-sync to build.
+      description: Branch or tag of canvas-sync to build; pin a tag.
     directory:
       default: "."
       description: Course repository root, which holds course.yml.
     force:
-      default: "true"
-      description: Overwrite edits made in Canvas; the repository is the source of truth.
+      default: true
+      type: boolean
+      description: Overwrite edits made in Canvas when publishing; the repository is the source of truth.
     prune:
-      default: "false"
+      default: false
+      type: boolean
       description: Delete Canvas objects whose files were deleted.
     image:
-      default: golang:1.23
-      description: Image with Go and git.
+      default: golang:1.22
+      description: Image with Go, git and a POSIX shell.
+    check-stage:
+      default: test
+      description: Stage of the build, check and preview jobs.
+    publish-stage:
+      default: deploy
+      description: Stage of the publish and drift jobs.
 ---
 .canvas-sync:
   image: $[[ inputs.image ]]
-  # One sync at a time, so that two pipelines do not race to record state.
-  resource_group: canvas
   variables:
     CANVAS_SYNC_DIR: $[[ inputs.directory ]]
-    CANVAS_SYNC_FORCE: $[[ inputs.force ]]
-    CANVAS_SYNC_PRUNE: $[[ inputs.prune ]]
-    CANVAS_SYNC_BIN: /usr/local/bin/canvas-sync
-  before_script:
-    # Course repositories that keep files in Git LFS need git-lfs to fetch
-    # them; the golang image lacks it.
-    - |
-      if grep -qs "filter=lfs" "$CANVAS_SYNC_DIR/.gitattributes" && ! git lfs version >/dev/null 2>&1; then
-        apt-get update -qq && apt-get install -y -qq git-lfs >/dev/null
-      fi
-    - git clone --quiet --depth 1 --branch "$[[ inputs.tool-ref ]]" "$[[ inputs.tool-repository ]]" /tmp/canvas-sync
+    CANVAS_SYNC_BIN: $CI_PROJECT_DIR/.canvas-sync/canvas-sync
+    CANVAS_SYNC_SCRIPTS: $CI_PROJECT_DIR/.canvas-sync/scripts
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "merge_request_event"
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+
+canvas:build:
+  extends: .canvas-sync
+  stage: $[[ inputs.check-stage ]]
+  variables:
+    GOPATH: $CI_PROJECT_DIR/.canvas-sync/go
+  cache:
+    key: canvas-sync-$[[ inputs.tool-ref ]]
+    paths:
+      - .canvas-sync/go/pkg/mod
+  script:
+    - repo="$[[ inputs.tool-repository ]]"
+    # The job token reads projects on this instance that allow it.
+    - case "$repo" in "$CI_SERVER_URL"/*) repo="${CI_SERVER_PROTOCOL}://gitlab-ci-token:${CI_JOB_TOKEN}@${repo#*://}" ;; esac
+    - git clone --quiet --depth 1 --branch "$[[ inputs.tool-ref ]]" "$repo" /tmp/canvas-sync
     - (cd /tmp/canvas-sync && go build -o "$CANVAS_SYNC_BIN" ./cmd/canvas-sync)
+    - cp -r /tmp/canvas-sync/scripts "$CANVAS_SYNC_SCRIPTS"
+  artifacts:
+    paths:
+      - .canvas-sync/canvas-sync
+      - .canvas-sync/scripts/
+    expire_in: 1 day
+
+canvas:check:
+  extends: .canvas-sync
+  stage: $[[ inputs.check-stage ]]
+  needs: [canvas:build]
+  script:
+    - '"$CANVAS_SYNC_BIN" -C "$CANVAS_SYNC_DIR" check'
 
 canvas:preview:
   extends: .canvas-sync
+  stage: $[[ inputs.check-stage ]]
+  needs: [canvas:build, canvas:check]
   rules:
     - if: $CI_PIPELINE_SOURCE == "merge_request_event"
   variables:
     CANVAS_SYNC_DRY_RUN: "true"
+    CANVAS_SYNC_PRUNE: "$[[ inputs.prune ]]"
   script:
-    - /tmp/canvas-sync/scripts/ci-sync.sh
+    - sh "$CANVAS_SYNC_SCRIPTS/ci-sync.sh"
 
 canvas:publish:
   extends: .canvas-sync
+  stage: $[[ inputs.publish-stage ]]
+  needs: [canvas:build, canvas:check]
+  # One sync at a time, so that two pipelines do not race to record state.
+  resource_group: canvas
   rules:
-    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH
+    - if: $CI_COMMIT_BRANCH == $CI_DEFAULT_BRANCH && $CI_PIPELINE_SOURCE != "schedule"
   variables:
+    CANVAS_SYNC_FORCE: "$[[ inputs.force ]]"
+    CANVAS_SYNC_PRUNE: "$[[ inputs.prune ]]"
     CANVAS_SYNC_BRANCH: $CI_COMMIT_BRANCH
     CANVAS_SYNC_GIT_NAME: canvas-sync
     CANVAS_SYNC_GIT_EMAIL: canvas-sync@$CI_SERVER_HOST
   script:
-    # The job token cannot push; CANVAS_SYNC_PUSH_TOKEN is a project access
-    # token with write_repository. Without it, the sync state is not
-    # committed and the job says so.
     - |
       if [ -n "${CANVAS_SYNC_PUSH_TOKEN:-}" ]; then
-        git remote set-url origin "https://oauth2:${CANVAS_SYNC_PUSH_TOKEN}@${CI_SERVER_HOST}/${CI_PROJECT_PATH}.git"
+        git remote set-url origin "${CI_SERVER_PROTOCOL}://oauth2:${CANVAS_SYNC_PUSH_TOKEN}@${CI_SERVER_HOST}:${CI_SERVER_PORT}/${CI_PROJECT_PATH}.git"
         git checkout -B "$CI_COMMIT_BRANCH"
       else
         echo "CANVAS_SYNC_PUSH_TOKEN is not set; not committing the sync state"
         export CANVAS_SYNC_COMMIT=false
       fi
-    - /tmp/canvas-sync/scripts/ci-sync.sh
+    - sh "$CANVAS_SYNC_SCRIPTS/ci-sync.sh"
+
+canvas:drift:
+  extends: .canvas-sync
+  stage: $[[ inputs.publish-stage ]]
+  needs: [canvas:build]
+  resource_group: canvas
+  rules:
+    - if: $CI_PIPELINE_SOURCE == "schedule"
+  script:
+    - sh "$CANVAS_SYNC_SCRIPTS/ci-drift.sh"
