@@ -1,0 +1,166 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://ua-gitlab.srv.ualberta.ca/cs/429/tooling/teaching-assistant/canvas-sync/docs/schema/status.schema.json",
+  "title": "canvas-sync status --json",
+  "description": "How a course repository differs from its Canvas course since the last sync. Fields may be added in later versions of the same format_version; existing fields keep their meaning.",
+  "type": "object",
+  "required": [
+    "format_version",
+    "course",
+    "items",
+    "groups",
+    "counts"
+  ],
+  "additionalProperties": false,
+  "properties": {
+    "format_version": {
+      "description": "Version of this format; it changes only when fields are removed or change meaning.",
+      "const": 1
+    },
+    "course": {
+      "type": "object",
+      "required": [
+        "base_url",
+        "id"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "base_url": {
+          "type": "string",
+          "description": "The Canvas instance, e.g. https://canvas.example.edu."
+        },
+        "id": {
+          "type": "string",
+          "description": "The Canvas course ID."
+        }
+      }
+    },
+    "items": {
+      "description": "Every file or Canvas object that differs from the last sync, sorted by path.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/item"
+      }
+    },
+    "groups": {
+      "description": "Assignment groups listed in course.yml that differ from Canvas, or exist only in Canvas.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/group"
+      }
+    },
+    "counts": {
+      "description": "How many items have each change; every change is present, with 0 when none have it.",
+      "type": "object",
+      "required": [
+        "local-new",
+        "local-modified",
+        "remote-modified",
+        "conflict",
+        "local-deleted",
+        "remote-new",
+        "remote-deleted"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "local-new": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "local-modified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "remote-modified": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "conflict": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "local-deleted": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "remote-new": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "remote-deleted": {
+          "type": "integer",
+          "minimum": 0
+        }
+      }
+    }
+  },
+  "$defs": {
+    "change": {
+      "description": "local-new: not yet in Canvas (push creates it). local-modified: changed locally (push updates Canvas). remote-modified: changed in Canvas (pull updates the file). conflict: changed on both sides. local-deleted: deleted locally (push --prune deletes it in Canvas). remote-new: only in Canvas (pull adds the file). remote-deleted: deleted in Canvas (push --force recreates it).",
+      "enum": [
+        "local-new",
+        "local-modified",
+        "remote-modified",
+        "conflict",
+        "local-deleted",
+        "remote-new",
+        "remote-deleted"
+      ]
+    },
+    "item": {
+      "type": "object",
+      "required": [
+        "path",
+        "kind",
+        "change"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "path": {
+          "type": "string",
+          "description": "The file's path from the repository root, with / separators; for remote-new, where pull would write it."
+        },
+        "kind": {
+          "type": "string",
+          "description": "The content type, as course.yml's content: names it.",
+          "enum": [
+            "files",
+            "pages",
+            "assignments",
+            "discussions",
+            "quizzes",
+            "modules"
+          ]
+        },
+        "change": {
+          "$ref": "#/$defs/change"
+        },
+        "canvas_id": {
+          "type": "string",
+          "description": "The Canvas object's ID; absent for files never pushed."
+        }
+      }
+    },
+    "group": {
+      "type": "object",
+      "required": [
+        "change",
+        "description"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "change": {
+          "enum": [
+            "differs",
+            "remote-only"
+          ],
+          "description": "differs: push updates Canvas. remote-only: only in Canvas; push --prune deletes it when empty."
+        },
+        "description": {
+          "type": "string",
+          "description": "What differs, in words, e.g. create group \"Labs\"."
+        }
+      }
+    }
+  }
+}

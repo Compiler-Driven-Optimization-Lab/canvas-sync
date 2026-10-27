@@ -43,6 +43,24 @@ const (
 	RemoteDeleted
 )
 
+// Slug is a change's stable machine-readable name, as status --json
+// writes it (see docs/schema/status.schema.json).
+func (c Change) Slug() string {
+	return [...]string{
+		Unchanged:      "unchanged",
+		LocalNew:       "local-new",
+		LocalModified:  "local-modified",
+		RemoteModified: "remote-modified",
+		Conflict:       "conflict",
+		LocalDeleted:   "local-deleted",
+		RemoteNew:      "remote-new",
+		RemoteDeleted:  "remote-deleted",
+	}[c]
+}
+
+// Changes lists every change an item can have, in order.
+var Changes = []Change{LocalNew, LocalModified, RemoteModified, Conflict, LocalDeleted, RemoteNew, RemoteDeleted}
+
 func (c Change) String() string {
 	return [...]string{
 		Unchanged:      "unchanged",

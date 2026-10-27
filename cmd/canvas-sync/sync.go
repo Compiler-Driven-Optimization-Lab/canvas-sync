@@ -17,7 +17,7 @@ considered. Paths are relative to the current directory, or to the course
 repository when the current directory is outside it.`
 
 func (a *app) statusCmd() *cobra.Command {
-	var allFiles bool
+	var allFiles, asJSON bool
 	cmd := &cobra.Command{
 		Use:   "status [path...]",
 		Short: "Show how local files differ from Canvas",
@@ -34,6 +34,10 @@ func (a *app) statusCmd() *cobra.Command {
 
 Plain files (PDFs, images, slides) only in Canvas are shown only with
 --files, since files are pushed and not pulled.
+
+--json writes the same as JSON for scripts, in the format that
+docs/schema/status.schema.json describes (a JSON Schema); its change
+names (local-modified, remote-modified, ...) are stable.
 
 Assignment groups listed under grading: in course.yml that differ from
 Canvas are shown as "differs" (push updates Canvas), and groups only in
@@ -61,6 +65,9 @@ Canvas as "only in Canvas" (push --prune deletes them when empty).
 				return err
 			}
 			out := cmd.OutOrStdout()
+			if asJSON {
+				return writeStatusJSON(out, s.cfg, items, changes)
+			}
 			if len(items) == 0 && len(changes) == 0 {
 				fmt.Fprintln(out, "everything is in sync")
 			}
@@ -74,10 +81,14 @@ Canvas as "only in Canvas" (push --prune deletes them when empty).
 				}
 				fmt.Fprintf(out, "%-20s %s: %s\n", label, course.File, ch.What)
 			}
+			if summary := statusSummary(items, changes); summary != "" {
+				fmt.Fprintln(out, "\n"+summary)
+			}
 			return nil
 		},
 	}
 	cmd.Flags().BoolVar(&allFiles, "files", false, "also show plain files that are only in Canvas")
+	cmd.Flags().BoolVar(&asJSON, "json", false, "write JSON (see docs/schema/status.schema.json)")
 	return cmd
 }
 
