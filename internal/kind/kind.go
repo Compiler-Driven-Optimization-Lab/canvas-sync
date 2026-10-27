@@ -45,6 +45,10 @@ type Spec struct {
 	// Authored files are written by hand, so pull overwrites them with
 	// Canvas's version only when forced.
 	Authored bool
+	// Assets marks the kind of plain files (PDFs, images, slides): every
+	// file under the module and unfiled directories whose name no other
+	// kind matches. They are pushed, and pulled only on request.
+	Assets bool
 }
 
 // Exts returns the extensions the kind's files may have.
@@ -94,6 +98,9 @@ type Remote struct {
 	// Contains lists the content a module holds, in order, so that pulled
 	// content can be placed in its module's directory.
 	Contains []Ref
+	// Path is the repository path the object belongs at, for a Located
+	// kind, whose objects' place in Canvas follows their files' paths.
+	Path string
 }
 
 type Pushed struct {
@@ -194,6 +201,15 @@ type Includer interface {
 	Includable(name string) bool
 	// CheckInclude validates an includable file, by its repository path.
 	CheckInclude(path string, r Renderer) error
+}
+
+// Located is implemented by kinds whose objects' place in Canvas follows
+// their files' paths, such as files in Canvas's folders. The syncer pushes
+// them with PushAt, matches untracked files to Canvas objects by path
+// rather than title, and treats a file whose path differs from its
+// object's (Remote.Path) as modified, so that push moves the object.
+type Located interface {
+	PushAt(ctx context.Context, c *canvas.Client, course, id, path string, data []byte) (Pushed, error)
 }
 
 // FileLinker resolves a link to a repository file, given by its path from
