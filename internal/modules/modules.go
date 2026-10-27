@@ -131,12 +131,16 @@ func (k *Kind) List(ctx context.Context, c *canvas.Client, course string) ([]kin
 		return nil, err
 	}
 	out := make([]kind.Remote, len(mods))
-	for i, m := range mods {
-		items, err := c.List(ctx, modulesPath(course, fmt.Sprint(m["id"]))+"/items")
+	err = canvas.Parallel(ctx, len(mods), func(ctx context.Context, i int) error {
+		items, err := c.List(ctx, modulesPath(course, fmt.Sprint(mods[i]["id"]))+"/items")
 		if err != nil {
-			return nil, err
+			return err
 		}
-		out[i] = remote(m, items)
+		out[i] = remote(mods[i], items)
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }

@@ -165,11 +165,17 @@ func (s *Syncer) scan(ctx context.Context, paths []string) ([]Item, error) {
 	if err != nil {
 		return nil, err
 	}
+	// The kinds are listed at once; listing is most of the time status takes.
 	remotes := make([][]kind.Remote, len(s.Targets))
-	for i, t := range s.Targets {
-		if remotes[i], err = t.Kind.List(ctx, s.Client, s.CourseID); err != nil {
-			return nil, fmt.Errorf("listing %s: %w", t.Kind.Spec().Key, err)
+	err = canvas.Parallel(ctx, len(s.Targets), func(ctx context.Context, i int) error {
+		var err error
+		if remotes[i], err = s.Targets[i].Kind.List(ctx, s.Client, s.CourseID); err != nil {
+			return fmt.Errorf("listing %s: %w", s.Targets[i].Kind.Spec().Key, err)
 		}
+		return nil
+	})
+	if err != nil {
+		return nil, err
 	}
 	fresh := s.place(remotes)
 	var items []Item

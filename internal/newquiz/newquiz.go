@@ -85,13 +85,14 @@ func (k *Kind) List(ctx context.Context, c *canvas.Client, course string) ([]kin
 	if err != nil {
 		return nil, err
 	}
-	var out []kind.Remote
-	for _, q := range quizzes {
-		r, _, err := k.load(ctx, c, course, q)
-		if err != nil {
-			return nil, err
-		}
-		out = append(out, r)
+	out := make([]kind.Remote, len(quizzes))
+	err = canvas.Parallel(ctx, len(quizzes), func(ctx context.Context, i int) error {
+		var err error
+		out[i], _, err = k.load(ctx, c, course, quizzes[i])
+		return err
+	})
+	if err != nil {
+		return nil, err
 	}
 	return out, nil
 }
