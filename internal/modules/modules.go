@@ -288,8 +288,21 @@ func (k *Kind) Push(ctx context.Context, c *canvas.Client, course, id string, da
 		}
 		id = str(m["id"])
 	}
-	// Publication can only be set on update.
-	mod["published"] = f.Published
+	// Setting published, even to its current value, publishes or
+	// unpublishes every item in the module, so it is sent only to change it.
+	var warnings []string
+	current, err := c.Get(ctx, modulesPath(course, id))
+	if err != nil {
+		return kind.Pushed{Remote: kind.Remote{ID: id}}, err
+	}
+	if published, _ := current["published"].(bool); published != f.Published {
+		mod["published"] = f.Published
+		state := "published"
+		if !f.Published {
+			state = "unpublished"
+		}
+		warnings = append(warnings, "Canvas "+state+" every item in the module along with it; pull to update their files")
+	}
 	if _, err := c.Put(ctx, modulesPath(course, id), map[string]any{"module": mod}); err != nil {
 		return kind.Pushed{Remote: kind.Remote{ID: id}}, err
 	}
@@ -300,7 +313,7 @@ func (k *Kind) Push(ctx context.Context, c *canvas.Client, course, id string, da
 	if err != nil {
 		return kind.Pushed{Remote: kind.Remote{ID: id}}, err
 	}
-	return kind.Pushed{Remote: r, Data: rendered}, nil
+	return kind.Pushed{Remote: r, Data: rendered, Warnings: warnings}, nil
 }
 
 // syncItems makes a module's items match local, matching them by ID. An item

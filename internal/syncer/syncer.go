@@ -395,7 +395,11 @@ func (s *Syncer) Push(ctx context.Context, paths []string) error {
 			}
 			err = s.push(ctx, it, "")
 		case RemoteModified:
-			s.skip(it, "modified in Canvas; run pull")
+			if !s.Force {
+				s.skip(it, "modified in Canvas; run pull, or push --force to restore the repository's version")
+				continue
+			}
+			err = s.push(ctx, it, it.ID)
 		case LocalDeleted:
 			err = s.delete(ctx, it)
 		}

@@ -20,7 +20,8 @@ func (a *app) statusCmd() *cobra.Command {
 
   new locally         not yet in Canvas; push creates it
   modified locally    changed here; push updates Canvas
-  modified in Canvas  changed in Canvas; pull updates the file
+  modified in Canvas  changed in Canvas; pull updates the file, push --force
+                      restores the repository's version
   modified in both    a conflict; pull --force or push --force picks a side
   deleted locally     push --prune deletes it in Canvas
   only in Canvas      pull adds the file

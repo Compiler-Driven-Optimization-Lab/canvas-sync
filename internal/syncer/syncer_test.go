@@ -446,3 +446,32 @@ func TestIgnoredFilesAreLeftAlone(t *testing.T) {
 		t.Errorf("pages = %v", fake.objs["pages"])
 	}
 }
+
+func TestForcedPushRestoresCanvasEdits(t *testing.T) {
+	ctx := context.Background()
+	fake := newFakeCanvas()
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+	root := t.TempDir()
+	writeFile(t, root, "pages/p.html", "<!--canvas\ntitle: P\n-->\n<p>repo</p>\n")
+	s := newSyncer(t, srv, root, io.Discard)
+	if err := s.Push(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	fake.put("pages", 101, map[string]any{"body": "<p>edited in canvas</p>"})
+
+	if err := s.Push(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if fake.objs["pages"][101]["body"] != "<p>edited in canvas</p>" {
+		t.Fatal("push without --force overwrote a Canvas edit")
+	}
+	s.Force = true
+	if err := s.Push(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if fake.objs["pages"][101]["body"] != "<p>repo</p>\n" {
+		t.Errorf("forced push did not restore the page: %v", fake.objs["pages"][101]["body"])
+	}
+	expectStatus(t, s, map[string]Change{})
+}
