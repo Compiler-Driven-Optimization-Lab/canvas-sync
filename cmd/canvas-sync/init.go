@@ -130,6 +130,7 @@ its comments say which variables to set. init does not run git init.`,
 			if err != nil {
 				return err
 			}
+			cfg.OutcomesIndex(a.dir)
 			targets, err := cfg.Targets()
 			if err != nil {
 				return err

@@ -9,6 +9,7 @@ import (
 	"io"
 	"mime/multipart"
 	"net/http"
+	"net/textproto"
 	"net/url"
 	"sort"
 	"strings"
@@ -291,4 +292,50 @@ func (c *Client) Upload(ctx context.Context, course, folderPath, name, contentTy
 	var obj Object
 	_, err = c.do(ctx, http.MethodGet, location, nil, &obj)
 	return obj, err
+}
+
+// PostFile sends data as a multipart form's file field named field, with
+// the file name name, to an API path, and returns the decoded reply.
+func (c *Client) PostFile(ctx context.Context, path, field, name, contentType string, data []byte) (Object, error) {
+	var body bytes.Buffer
+	form := multipart.NewWriter(&body)
+	h := make(textproto.MIMEHeader)
+	h.Set("Content-Disposition", fmt.Sprintf(`form-data; name="%s"; filename="%s"`, field, name))
+	h.Set("Content-Type", contentType)
+	part, err := form.CreatePart(h)
+	if err != nil {
+		return nil, err
+	}
+	if _, err := part.Write(data); err != nil {
+		return nil, err
+	}
+	if err := form.Close(); err != nil {
+		return nil, err
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, c.url(path), &body)
+	if err != nil {
+		return nil, err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	req.Header.Set("Accept", "application/json")
+	req.Header.Set("Content-Type", form.FormDataContentType())
+	resp, err := c.HTTP.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	data, err = io.ReadAll(resp.Body)
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode >= 300 {
+		return nil, &Error{Method: http.MethodPost, URL: c.url(path), Status: resp.StatusCode, Body: string(data)}
+	}
+	var obj Object
+	dec := json.NewDecoder(bytes.NewReader(data))
+	dec.UseNumber()
+	if err := dec.Decode(&obj); err != nil {
+		return nil, fmt.Errorf("POST %s: decoding response: %w", path, err)
+	}
+	return obj, nil
 }

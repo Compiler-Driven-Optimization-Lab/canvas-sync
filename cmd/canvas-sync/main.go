@@ -181,6 +181,9 @@ func (a *app) config() (*course.Config, error) {
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, fmt.Errorf("no %s in %s; run canvas-sync init, or point -C at the course repository", course.File, a.dir)
 	}
+	if err == nil {
+		cfg.OutcomesIndex(a.dir) // reads the outcomes file from the repository
+	}
 	return cfg, err
 }
 

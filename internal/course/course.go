@@ -7,6 +7,8 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path"
+	"path/filepath"
 	"sort"
 	"strconv"
 	"strings"
@@ -17,6 +19,7 @@ import (
 	"cdol-infra-canvas/internal/grading"
 	"cdol-infra-canvas/internal/kind"
 	"cdol-infra-canvas/internal/modules"
+	"cdol-infra-canvas/internal/outcomes"
 	"cdol-infra-canvas/internal/quiztext"
 	"cdol-infra-canvas/internal/render"
 	"cdol-infra-canvas/internal/resource"
@@ -38,6 +41,11 @@ type Config struct {
 	// Grading lists the assignment groups that content refers to by name.
 	Grading grading.Config `yaml:"grading"`
 
+	// Outcomes is the path of the course's outcomes file, a CSV in
+	// Canvas's outcomes format (see package outcomes); empty when the
+	// course does not sync its outcomes.
+	Outcomes string `yaml:"outcomes"`
+
 	Render render.Config `yaml:"render"`
 
 	// Vars are course-wide values for layouts and Markdown front matter,
@@ -46,7 +54,8 @@ type Config struct {
 	// RawVars keeps vars as written, see resource.Plain.
 	RawVars yaml.Node `yaml:"vars"`
 
-	groups *grading.Groups
+	groups   *grading.Groups
+	outcomes *outcomes.Index
 }
 
 type Content struct {
@@ -86,6 +95,9 @@ func Parse(data []byte) (*Config, error) {
 	if c.Canvas.BaseURL == "" || c.Canvas.CourseID == "" {
 		return nil, errors.New("canvas.base_url and canvas.course_id are required")
 	}
+	if c.Outcomes != "" && (!filepath.IsLocal(filepath.FromSlash(c.Outcomes)) || path.Ext(c.Outcomes) != ".csv") {
+		return nil, fmt.Errorf("outcomes: %q is not a .csv file inside the repository", c.Outcomes)
+	}
 	if !c.RawVars.IsZero() {
 		vars, err := resource.Plain(&c.RawVars)
 		if err != nil {
@@ -119,11 +131,28 @@ func (c *Config) Groups() *grading.Groups {
 	return c.groups
 }
 
+// OutcomesIndex returns the course's outcomes resolver, shared by the
+// kinds and renderer that refer to outcomes. root is the repository's.
+func (c *Config) OutcomesIndex(root string) *outcomes.Index {
+	if c.outcomes == nil {
+		c.outcomes = &outcomes.Index{Path: c.Outcomes}
+	}
+	c.outcomes.Root = root
+	return c.outcomes
+}
+
 // Targets returns the kinds this course syncs, with its overrides applied.
 func (c *Config) Targets() ([]kind.Target, error) {
-	known := map[string]bool{}
+	known := map[string]bool{"outcomes": true}
 	var targets []kind.Target
-	for _, k := range Kinds() {
+	all := Kinds()
+	if c.Outcomes != "" {
+		// After files, before the content that refers to outcomes.
+		all = append(all[:1], append([]kind.Kind{outcomes.New(c.Outcomes, c.OutcomesIndex(""))}, all[1:]...)...)
+	} else if _, ok := c.Content["outcomes"]; ok {
+		return nil, errors.New("content.outcomes: course.yml names no outcomes file (outcomes: outcomes.csv)")
+	}
+	for _, k := range all {
 		spec := k.Spec()
 		known[spec.Key] = true
 		content, ok := c.Content[spec.Key]
