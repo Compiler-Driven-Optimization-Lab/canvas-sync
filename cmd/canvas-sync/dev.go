@@ -12,6 +12,7 @@ import (
 	"github.com/spf13/cobra"
 
 	"cdol-infra-canvas/internal/kind"
+	"cdol-infra-canvas/internal/modules"
 	"cdol-infra-canvas/internal/syncer"
 )
 
@@ -55,15 +56,15 @@ pre-commit hook (see scripts/pre-commit) and CI.`,
 	}
 }
 
-// templates for new files, by kind key. %s is the title.
-var templates = map[string]struct{ ext, text string }{
-	"pages": {".md", `---
+// templates for new files, by kind name. %s is the title.
+var templates = map[string]string{
+	"page": `---
 title: %s
 published: false
 ---
 Write the page here, in Markdown.
-`},
-	"assignments": {".md", `---
+`,
+	"assignment": `---
 title: %s
 published: false
 points_possible: 10
@@ -71,15 +72,15 @@ submission_types: [online_upload]
 due_at:
 ---
 Describe the assignment here, in Markdown.
-`},
-	"discussions": {".md", `---
+`,
+	"discussion": `---
 title: %s
 published: false
 ---
 Write the prompt here, in Markdown. Add points_possible and due_at to the
 front matter to grade the discussion.
-`},
-	"quizzes": {".md", `---
+`,
+	"quiz": `---
 title: %s
 published: false
 ---
@@ -91,30 +92,43 @@ Points: 1
 *a) L1D
 b)  DRAM
 ...  General feedback for the question.
-`},
-	"modules": {".yml", `name: %s
+`,
+	"module": `name: %s
 published: false
+# Items, in order: content files by path from this directory (or from the
+# repository root with a leading /), headers and links.
+#
+#   - intro.page.md
+#   - content: lab-1.assignment.md
+#     indent: 1
+#   - header: Readings
+#   - url: https://example.com
+#     title: A link
 items:
   - header: Overview
-  # - content: pages/some-page.md
-`},
+`,
 }
 
 func (a *app) newCmd() *cobra.Command {
+	var module string
 	keys := make([]string, 0, len(templates))
 	for k := range templates {
 		keys = append(keys, k)
 	}
 	sort.Strings(keys)
-	return &cobra.Command{
+	cmd := &cobra.Command{
 		Use:   "new <" + strings.Join(keys, "|") + "> <title>",
-		Short: "Create a page, assignment, discussion, quiz or module from a template",
-		Long: `Create a new file in the content type's directory, named after the title,
-with a header to fill in. Everything starts unpublished. The file is
-created in Canvas by the next push.`,
-		Example: `  canvas-sync new pages "Week 3 overview"
-  canvas-sync new quizzes "Caches quiz"
-  canvas-sync new modules "Week 3"`,
+		Short: "Create a module, page, assignment, discussion or quiz from a template",
+		Long: `Create a file named after the title, with a header to fill in.
+Everything starts unpublished, and is created in Canvas by the next push.
+
+A module is a new directory under modules/ holding its module.yml. Other
+content goes in the module given by --module, which lists it as its last
+item, or in unfiled/ without one.`,
+		Example: `  canvas-sync new module "Week 3"
+  canvas-sync new page "Week 3 overview" -m modules/week-3
+  canvas-sync new quiz "Caches quiz" -m modules/week-3
+  canvas-sync new page "Syllabus"          # unfiled/syllabus.page.md`,
 		Args: args(cobra.ExactArgs(2)),
 		ValidArgsFunction: func(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
 			if len(args) == 0 {
@@ -127,6 +141,9 @@ created in Canvas by the next push.`,
 			if !ok {
 				return usagef("unknown content type %q; one of %s", args[0], strings.Join(keys, ", "))
 			}
+			if args[0] == "module" && module != "" {
+				return usagef("--module is for content; modules go under modules/")
+			}
 			cfg, err := a.config()
 			if err != nil {
 				return err
@@ -135,16 +152,36 @@ created in Canvas by the next push.`,
 			if err != nil {
 				return err
 			}
-			var target *kind.Target
-			for i := range targets {
-				if targets[i].Kind.Spec().Key == args[0] {
-					target = &targets[i]
+			var spec *kind.Spec
+			for _, t := range targets {
+				if sp := t.Kind.Spec(); sp.Name == args[0] {
+					spec = &sp
 				}
 			}
-			if target == nil {
-				return fmt.Errorf("%s are not synced in this course (see content: in course.yml)", args[0])
+			if spec == nil {
+				return fmt.Errorf("%ss are not synced in this course (see content: in course.yml)", args[0])
 			}
-			path := filepath.Join(a.dir, filepath.FromSlash(target.Dir), kind.Slugify(args[1])+tmpl.ext)
+			dir, moduleFile := syncer.Unfiled, ""
+			switch {
+			case args[0] == "module":
+				dir = "modules"
+			case module != "":
+				paths, err := a.relPaths([]string{module})
+				if err != nil {
+					return err
+				}
+				dir = strings.TrimSuffix(paths[0], "/"+modules.File)
+				moduleFile = filepath.Join(a.dir, filepath.FromSlash(dir), modules.File)
+				if _, err := os.Stat(moduleFile); err != nil {
+					return fmt.Errorf("%s is not a module directory: %w", module, err)
+				}
+			}
+			ext := spec.Ext
+			if spec.Markdown {
+				ext = ".md"
+			}
+			name := strings.TrimSuffix(spec.File(dir, kind.Slugify(args[1])), spec.Ext) + ext
+			path := filepath.Join(a.dir, filepath.FromSlash(name))
 			if _, err := os.Stat(path); err == nil {
 				return fmt.Errorf("%s already exists", path)
 			}
@@ -155,21 +192,35 @@ created in Canvas by the next push.`,
 			if strings.ContainsAny(title, ":#'\"") {
 				title = fmt.Sprintf("%q", title) // keep YAML from misreading it
 			}
-			if err := os.WriteFile(path, []byte(fmt.Sprintf(tmpl.text, title)), 0o644); err != nil {
+			if err := os.WriteFile(path, []byte(fmt.Sprintf(tmpl, title)), 0o644); err != nil {
 				return err
+			}
+			if moduleFile != "" {
+				data, err := os.ReadFile(moduleFile)
+				if err != nil {
+					return err
+				}
+				if data, err = modules.Append(data, filepath.Base(path)); err != nil {
+					return fmt.Errorf("%s: %w", moduleFile, err)
+				}
+				if err := os.WriteFile(moduleFile, data, 0o644); err != nil {
+					return err
+				}
 			}
 			fmt.Fprintln(cmd.OutOrStdout(), path)
 			return nil
 		},
 	}
+	cmd.Flags().StringVarP(&module, "module", "m", "", "module `directory` to add the content to")
+	return cmd
 }
 
 func (a *app) urlCmd() *cobra.Command {
 	return &cobra.Command{
 		Use:   "url <file>...",
 		Short: "Print the Canvas address of synced files",
-		Example: `  canvas-sync url pages/syllabus.md
-  xdg-open "$(canvas-sync url quizzes/quiz-1.md)"`,
+		Example: `  canvas-sync url unfiled/syllabus.page.md
+  xdg-open "$(canvas-sync url modules/week-1/caches.quiz.md)"`,
 		Args: args(cobra.MinimumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			cfg, err := a.config()

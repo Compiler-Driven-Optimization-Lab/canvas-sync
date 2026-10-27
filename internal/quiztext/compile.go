@@ -30,7 +30,7 @@ func Compile(src []byte, r kind.Renderer) ([]byte, error) {
 	return newquiz.Render(f)
 }
 
-var frontKeys = []string{"title", "published", "points_possible", "grading_type", "assignment_group_id", "due_at", "unlock_at", "lock_at", "instructions", "quiz_settings"}
+var frontKeys = []string{"title", "published", "points_possible", "grading_type", "group", "due_at", "unlock_at", "lock_at", "instructions", "quiz_settings"}
 
 // Build compiles a parsed quiz. Its items have no IDs; when pushing, newquiz
 // matches them to the quiz's items in Canvas.
@@ -60,7 +60,7 @@ func Build(q *Quiz, r kind.Renderer) (newquiz.File, error) {
 	}
 	get("title", &f.Title)
 	get("grading_type", &f.GradingType)
-	get("assignment_group_id", &f.AssignmentGroupID)
+	get("group", &f.Group)
 	get("due_at", &f.DueAt)
 	get("unlock_at", &f.UnlockAt)
 	get("lock_at", &f.LockAt)

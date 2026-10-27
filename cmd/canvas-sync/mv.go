@@ -1,30 +1,43 @@
 package main
 
 import (
+	"bytes"
 	"fmt"
+	"io/fs"
 	"os"
 	"os/exec"
+	"path"
 	"path/filepath"
-	"regexp"
 
 	"github.com/spf13/cobra"
 
+	"cdol-infra-canvas/internal/modules"
 	"cdol-infra-canvas/internal/syncer"
 )
 
 func (a *app) mvCmd() *cobra.Command {
 	return &cobra.Command{
-		Use:   "mv <file> <new-file>",
-		Short: "Rename a synced file, keeping its link to Canvas",
-		Long: `Rename a file and move its sync state with it, so the next push updates
-the same Canvas object instead of deleting one and creating another, and
-update the modules that list it. Uses git mv when the file is tracked.`,
-		Example: `  canvas-sync mv pages/untitled.html pages/week-1-overview.html
-  canvas-sync mv pages/syllabus.html pages/syllabus.md   # then rewrite it as Markdown`,
+		Use:   "mv <path> <new-path>",
+		Short: "Rename or move synced files or a module, keeping their links to Canvas",
+		Long: `Move a file, or a directory such as a module, and move the sync state of
+every file in it, so the next push updates the same Canvas objects instead
+of deleting them and creating others. Module files that list moved content,
+and moved modules' own references, are rewritten to match. Uses git mv when
+the path is tracked.
+
+Moving content to another module's directory does not change which module
+lists it in Canvas; edit the module.yml files for that.`,
+		Example: `  canvas-sync mv unfiled/untitled.page.html unfiled/week-1-overview.page.html
+  canvas-sync mv modules/week-1/notes.page.html modules/week-1/notes.page.md   # then rewrite it as Markdown
+  canvas-sync mv modules/week-1 modules/caches`,
 		Args: args(cobra.ExactArgs(2)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if _, err := os.Stat(args[1]); err == nil {
 				return fmt.Errorf("%s already exists", args[1])
+			}
+			moves, err := a.moves(args[0], args[1])
+			if err != nil {
+				return err
 			}
 			if err := os.MkdirAll(filepath.Dir(args[1]), 0o755); err != nil {
 				return err
@@ -36,60 +49,119 @@ update the modules that list it. Uses git mv when the file is tracked.`,
 			} else if err := os.Rename(args[0], args[1]); err != nil {
 				return err
 			}
-			return a.relink(cmd, args[0], args[1])
+			if err := a.relink(cmd, moves); err != nil {
+				return err
+			}
+			fmt.Fprintf(cmd.ErrOrStderr(), "moved %s to %s\n", args[0], args[1])
+			return nil
 		},
 	}
 }
 
-// relink moves a file's sync state from one path to another and rewrites
-// the module items that list it.
-func (a *app) relink(cmd *cobra.Command, from, to string) error {
+// moves maps the repository path of each file under from, a file or a
+// directory, to its path under to.
+func (a *app) moves(from, to string) (map[string]string, error) {
 	paths, err := a.relPaths([]string{from, to})
 	if err != nil {
-		return err
+		return nil, err
 	}
-	from, to = paths[0], paths[1]
+	relFrom, relTo := paths[0], paths[1]
+	moves := map[string]string{}
+	err = filepath.WalkDir(from, func(p string, d fs.DirEntry, err error) error {
+		if err != nil || d.IsDir() {
+			return err
+		}
+		rel, err := filepath.Rel(from, p)
+		if err != nil {
+			return err
+		}
+		suffix := ""
+		if rel != "." {
+			suffix = "/" + filepath.ToSlash(rel)
+		}
+		moves[relFrom+suffix] = relTo + suffix
+		return nil
+	})
+	return moves, err
+}
+
+// relink moves files' sync state to their new paths and rewrites the
+// module files that refer to them, including moved module files, whose
+// relative references change with their directory. moves maps old
+// repository paths to new ones, for files already moved.
+func (a *app) relink(cmd *cobra.Command, moves map[string]string) error {
 	statePath := filepath.Join(a.dir, syncer.StateFile)
 	state, err := syncer.LoadState(statePath)
 	if err != nil {
 		return err
 	}
-	if e, ok := state.Entries[from]; ok {
-		delete(state.Entries, from)
-		state.Entries[to] = e
+	changed := false
+	for from, to := range moves {
+		if e, ok := state.Entries[from]; ok {
+			delete(state.Entries, from)
+			state.Entries[to] = e
+			changed = true
+		}
+	}
+	if changed {
 		if err := state.Save(statePath); err != nil {
 			return err
 		}
 	}
-	cfg, err := a.config()
+
+	s, err := a.offlineSyncer()
 	if err != nil {
 		return err
 	}
-	targets, err := cfg.Targets()
+	files, err := s.Files()
 	if err != nil {
 		return err
 	}
-	item := regexp.MustCompile(`(?m)^(\s*(?:- )?(?:content:\s*|-\s+))` + regexp.QuoteMeta(from) + `(\s*)$`)
-	for _, t := range targets {
-		if t.Kind.Spec().Key != "modules" {
+	origin := map[string]string{} // new path of a moved module file -> old path
+	for from, to := range moves {
+		origin[to] = from
+	}
+	moved := func(p string) string {
+		if to, ok := moves[p]; ok {
+			return to
+		}
+		return p
+	}
+	for _, p := range files["modules"] {
+		oldPath := p
+		if o, ok := origin[p]; ok {
+			oldPath = o
+		}
+		file := filepath.Join(a.dir, filepath.FromSlash(p))
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		before, err1 := modules.Relocate(data, dirOf(oldPath), "", nil)
+		after, err2 := modules.Relocate(data, dirOf(oldPath), "", moved)
+		if err1 != nil || err2 != nil {
+			fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s: not updated: %v\n", p, err1)
 			continue
 		}
-		files, _ := filepath.Glob(filepath.Join(a.dir, filepath.FromSlash(t.Dir), "*.yml"))
-		for _, f := range files {
-			data, err := os.ReadFile(f)
-			if err != nil {
-				return err
-			}
-			updated := item.ReplaceAll(data, []byte("${1}"+to+"${2}"))
-			if string(updated) == string(data) {
-				continue
-			}
-			if err := os.WriteFile(f, updated, 0o644); err != nil {
-				return err
-			}
-			fmt.Fprintf(cmd.ErrOrStderr(), "updated %s\n", f)
+		if bytes.Equal(before, after) && dirOf(oldPath) == dirOf(p) {
+			continue
 		}
+		updated, err := modules.Relocate(data, dirOf(oldPath), dirOf(p), moved)
+		if err != nil {
+			return fmt.Errorf("%s: %w", p, err)
+		}
+		if err := os.WriteFile(file, updated, 0o644); err != nil {
+			return err
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "updated %s\n", p)
 	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "moved %s to %s\n", from, to)
 	return nil
+}
+
+// dirOf returns a repository path's directory, "" for the root.
+func dirOf(p string) string {
+	if d := path.Dir(p); d != "." {
+		return d
+	}
+	return ""
 }

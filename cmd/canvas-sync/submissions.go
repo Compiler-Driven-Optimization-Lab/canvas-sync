@@ -32,7 +32,7 @@ running it again fetches only new submissions.
 
 Submissions are students' data: keep them out of the course repository,
 or make sure git ignores the directory.`,
-		Example: `  canvas-sync submissions assignments/lab-1.html -o ~/grading
+		Example: `  canvas-sync submissions modules/week-1/lab-1.assignment.md -o ~/grading
   canvas-sync submissions 814923 814924 -o ~/grading --attempts
   canvas-sync submissions --all -o ~/grading`,
 		RunE: func(cmd *cobra.Command, args []string) error {

@@ -3,23 +3,20 @@ canvas:
   base_url: https://canvas.ualberta.ca
   course_id: 37629
 
+# Content lives in modules/<module>/ beside each module.yml, and in
+# unfiled/ when no module lists it. Every kind is synced; these set modes
+# and defaults.
 content:
-  pages:
-    dir: pages
+  pages: {}
   assignments:
-    dir: assignments
     defaults:
       published: false
-  discussions:
-    dir: discussions
+  discussions: {}
   quizzes:
-    dir: quizzes
     mode: pull            # managed in the New Quizzes editor for now
   classic_quizzes:
-    dir: classic-quizzes
     mode: pull
-  modules:
-    dir: modules
+  modules: {}
 
 # Course-wide values for layouts and Markdown front matter, e.g.
 # due_at: "{{ .Vars.term_end }}". A page's own vars override these.

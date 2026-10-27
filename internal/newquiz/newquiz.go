@@ -28,22 +28,23 @@ import (
 	"go.yaml.in/yaml/v3"
 
 	"cdol-infra-canvas/internal/canvas"
+	"cdol-infra-canvas/internal/grading"
 	"cdol-infra-canvas/internal/kind"
 )
 
 // File is the local form of a quiz.
 type File struct {
-	Title             string         `yaml:"title"`
-	Published         bool           `yaml:"published"`
-	PointsPossible    float64        `yaml:"points_possible"`
-	GradingType       string         `yaml:"grading_type,omitempty"`
-	AssignmentGroupID string         `yaml:"assignment_group_id,omitempty"`
-	DueAt             string         `yaml:"due_at,omitempty"`
-	UnlockAt          string         `yaml:"unlock_at,omitempty"`
-	LockAt            string         `yaml:"lock_at,omitempty"`
-	Settings          map[string]any `yaml:"quiz_settings,omitempty"`
-	Instructions      string         `yaml:"instructions"`
-	Items             []Item         `yaml:"items"`
+	Title          string         `yaml:"title"`
+	Published      bool           `yaml:"published"`
+	PointsPossible float64        `yaml:"points_possible"`
+	GradingType    string         `yaml:"grading_type,omitempty"`
+	Group          string         `yaml:"group,omitempty"` // assignment group name
+	DueAt          string         `yaml:"due_at,omitempty"`
+	UnlockAt       string         `yaml:"unlock_at,omitempty"`
+	LockAt         string         `yaml:"lock_at,omitempty"`
+	Settings       map[string]any `yaml:"quiz_settings,omitempty"`
+	Instructions   string         `yaml:"instructions"`
+	Items          []Item         `yaml:"items"`
 }
 
 // Item is one quiz entry. EntryType is "Item" (a question), "Stimulus" (a
@@ -63,6 +64,10 @@ type Item struct {
 // Kind caches files rendered while listing, so that a pull right after a
 // status does not fetch every quiz's items twice.
 type Kind struct {
+	// Groups resolves assignment group names; course.Config shares one
+	// between kinds.
+	Groups *grading.Groups
+
 	mu    sync.Mutex
 	cache map[string][]byte
 }
@@ -72,7 +77,7 @@ func New() *Kind {
 }
 
 func (k *Kind) Spec() kind.Spec {
-	return kind.Spec{Key: "quizzes", Name: "quiz", Dir: "quizzes", Ext: ".yml", ModuleType: "Assignment"}
+	return kind.Spec{Key: "quizzes", Name: "quiz", Suffix: "quiz", Ext: ".yml", ModuleType: "Assignment"}
 }
 
 func (k *Kind) List(ctx context.Context, c *canvas.Client, course string) ([]kind.Remote, error) {
@@ -114,6 +119,11 @@ func (k *Kind) load(ctx context.Context, c *canvas.Client, course string, q canv
 		return kind.Remote{}, nil, err
 	}
 	f := fromRemote(q, items)
+	if f.Group != "" {
+		if f.Group, err = k.groups().Name(ctx, c, course, f.Group); err != nil {
+			return kind.Remote{}, nil, err
+		}
+	}
 	data, err := Render(f)
 	if err != nil {
 		return kind.Remote{}, nil, err
@@ -129,7 +139,13 @@ func (k *Kind) Push(ctx context.Context, c *canvas.Client, course, id string, da
 	if err != nil {
 		return kind.Pushed{}, err
 	}
-	body := map[string]any{"quiz": f.quizFields()}
+	var group string
+	if f.Group != "" {
+		if group, err = k.groups().ID(ctx, c, course, f.Group); err != nil {
+			return kind.Pushed{}, err
+		}
+	}
+	body := map[string]any{"quiz": f.quizFields(group)}
 	if id == "" {
 		q, err := c.Post(ctx, quizPath(course, ""), body)
 		if err != nil {
@@ -469,6 +485,11 @@ func (k *Kind) Check(data []byte) (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if f.Group != "" {
+		if err := k.Groups.Known(f.Group); err != nil {
+			return "", err
+		}
+	}
 	return f.Title, nil
 }
 
@@ -520,7 +541,16 @@ func Render(f File) ([]byte, error) {
 	return b.Bytes(), enc.Close()
 }
 
-func (f File) quizFields() map[string]any {
+func (k *Kind) groups() *grading.Groups {
+	if k.Groups == nil {
+		return &grading.Groups{}
+	}
+	return k.Groups
+}
+
+// quizFields returns the quiz's settings as the API takes them, with its
+// assignment group's ID.
+func (f File) quizFields(groupID string) map[string]any {
 	q := map[string]any{
 		"title":           f.Title,
 		"instructions":    f.Instructions,
@@ -532,8 +562,8 @@ func (f File) quizFields() map[string]any {
 	if f.GradingType != "" {
 		q["grading_type"] = f.GradingType
 	}
-	if f.AssignmentGroupID != "" {
-		q["assignment_group_id"] = f.AssignmentGroupID
+	if groupID != "" {
+		q["assignment_group_id"] = groupID
 	}
 	if f.Settings != nil {
 		q["quiz_settings"] = f.Settings
@@ -556,15 +586,15 @@ func itemPayload(it Item) map[string]any {
 
 func fromRemote(q canvas.Object, items []canvas.Object) File {
 	f := File{
-		Title:             str(q["title"]),
-		Published:         q["published"] == true,
-		PointsPossible:    num(q["points_possible"]),
-		GradingType:       str(q["grading_type"]),
-		AssignmentGroupID: str(q["assignment_group_id"]),
-		DueAt:             str(q["due_at"]),
-		UnlockAt:          str(q["unlock_at"]),
-		LockAt:            str(q["lock_at"]),
-		Instructions:      stripTokens(str(q["instructions"])).(string),
+		Title:          str(q["title"]),
+		Published:      q["published"] == true,
+		PointsPossible: num(q["points_possible"]),
+		GradingType:    str(q["grading_type"]),
+		Group:          str(q["assignment_group_id"]),
+		DueAt:          str(q["due_at"]),
+		UnlockAt:       str(q["unlock_at"]),
+		LockAt:         str(q["lock_at"]),
+		Instructions:   stripTokens(str(q["instructions"])).(string),
 	}
 	if s, ok := normalize(q["quiz_settings"]).(map[string]any); ok {
 		f.Settings = s

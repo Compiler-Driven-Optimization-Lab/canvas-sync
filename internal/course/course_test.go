@@ -7,6 +7,7 @@ import (
 	"strings"
 	"testing"
 
+	"cdol-infra-canvas/internal/grading"
 	"cdol-infra-canvas/internal/resource"
 )
 
@@ -26,7 +27,6 @@ canvas:
   course_id: 37629
 content:
   assignments:
-    dir: content/assignments
     defaults:
       published: false
       points_possible: 10
@@ -41,7 +41,7 @@ content:
 	if err != nil {
 		t.Fatal(err)
 	}
-	if len(targets) != 1 || targets[0].Kind.Spec().Key != "assignments" || targets[0].Dir != "content/assignments" {
+	if len(targets) != 1 || targets[0].Kind.Spec().Key != "assignments" {
 		t.Fatalf("targets = %+v", targets)
 	}
 	want := []resource.KV{{Key: "points_possible", Value: "10"}, {Key: "published", Value: "false"}}
@@ -49,7 +49,7 @@ content:
 		t.Errorf("defaults = %v", got)
 	}
 	// The package-level kinds must not be modified.
-	if resource.Assignment.Dir != "assignments" || resource.Assignment.Defaults != nil {
+	if resource.Assignment.Groups != nil || resource.Assignment.Defaults != nil {
 		t.Error("Kinds modified resource.Assignment")
 	}
 }
@@ -72,8 +72,9 @@ func TestLoadErrors(t *testing.T) {
 		"unknown kind":    {base + "content:\n  quizes: {}\n", "unknown content type"},
 		"bad default key": {base + "content:\n  pages:\n    defaults:\n      publshed: true\n", "publshed"},
 		"bad default val": {base + "content:\n  pages:\n    defaults:\n      published: maybe\n", "published"},
-		"escaping dir":    {base + "content:\n  pages:\n    dir: ../elsewhere\n", "inside the course"},
-		"shared dir":      {base + "content:\n  pages:\n    dir: x\n  assignments:\n    dir: x\n", "both use x/"},
+		"old dir":         {base + "content:\n  pages:\n    dir: pages\n", "canvas-sync reorganize"},
+		"unnamed group":   {base + "grading:\n  groups:\n    - weight: 10\n", "needs a name"},
+		"repeated group":  {base + "grading:\n  groups:\n    - name: A\n    - name: A\n", "listed twice"},
 		"bad mode":        {base + "content:\n  pages:\n    mode: push\n", "sync or pull"},
 		"quiz defaults":   {base + "content:\n  quizzes:\n    defaults:\n      published: true\n", "take no defaults"},
 		"bad style":       {base + "render:\n  styles:\n    paragraph: x\n", "unknown element"},
@@ -104,7 +105,7 @@ func TestParseURL(t *testing.T) {
 }
 
 func TestTemplateLoads(t *testing.T) {
-	c, err := load(t, string(Template("https://canvas.ualberta.ca", "37629", "CDOL Infrastructure")))
+	c, err := load(t, string(Template("https://canvas.ualberta.ca", "37629", "CDOL Infrastructure", grading.Config{})))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -124,7 +125,7 @@ func TestExampleCourseRenders(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	src, err := os.ReadFile(filepath.Join(root, "pages", "home-page.md"))
+	src, err := os.ReadFile(filepath.Join(root, "unfiled", "home-page.page.md"))
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -153,5 +154,20 @@ func TestCourseVarsKeepTimestamps(t *testing.T) {
 	}
 	if c.Vars["term_end"] != "2026-12-10T23:59:00-07:00" || c.Vars["instructor"] != "A" {
 		t.Errorf("vars = %#v", c.Vars)
+	}
+}
+
+func TestTemplateWithGroupsLoads(t *testing.T) {
+	on := true
+	g := grading.Config{Weighted: &on, Groups: []grading.Group{{Name: "Labs", Weight: 60}, {Name: "Quizzes: weekly", Weight: 40, DropLowest: 1}}}
+	c, err := load(t, string(Template("https://canvas.ualberta.ca", "1", "", g)))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !reflect.DeepEqual(c.Grading, g) {
+		t.Errorf("grading = %+v", c.Grading)
+	}
+	if names := c.Groups().Names; !reflect.DeepEqual(names, []string{"Labs", "Quizzes: weekly"}) {
+		t.Errorf("group names = %v", names)
 	}
 }

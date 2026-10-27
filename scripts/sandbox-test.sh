@@ -46,7 +46,9 @@ cleanup() {
 		step "clean up"
 		for f in $created; do rm -f "$work/$f"; done
 		rm -f "$work/.canvasignore"
-		cs push --prune --force >/dev/null 2>&1 || echo "clean-up push failed; delete $tag objects by hand" >&2
+		sed -i "/name: $tag group/d" "$work/course.yml"
+		# The first push deletes the content, the second its now-empty group.
+		{ cs push --prune --force && cs push --prune --force; } >/dev/null 2>&1 || echo "clean-up push failed; delete $tag objects by hand" >&2
 	fi
 	rm -rf "$work" "$work-submissions"
 	[ "$status" = 0 ] && printf '\nALL STEPS PASSED\n'
@@ -64,27 +66,28 @@ EOF
 cs check
 
 step "new and push"
-page=$(cs new pages "$tag page")
-assignment=$(cs new assignments "$tag assignment")
-discussion=$(cs new discussions "$tag discussion")
-quiz=$(cs new quizzes "$tag quiz")
-module=$(cs new modules "$tag module")
+module=$(cs new module "$tag module")
+mdir=$(dirname "$module")
+page=$(cs new page "$tag page" -m "$mdir")
+assignment=$(cs new assignment "$tag assignment" -m "$mdir")
+discussion=$(cs new discussion "$tag discussion" -m "$mdir")
+quiz=$(cs new quiz "$tag quiz" -m "$mdir")
 created="${page#"$work"/} ${assignment#"$work"/} ${discussion#"$work"/} ${quiz#"$work"/} ${module#"$work"/}"
 set -- $created
 page=$1 assignment=$2 discussion=$3 quiz=$4 module=$5
-cat >>"$work/$discussion" <<EOF
-EOF
+mdir=${module%/module.yml}
 sed -i "s/^published: false/published: false\npoints_possible: 5\ndue_at: 2030-01-15T23:59:00-07:00/" "$work/$discussion"
+grep -q "^  - $(basename "$quiz")\$" "$work/$module" || fail "new -m should list the quiz in the module"
 cat >"$work/$module" <<EOF
 name: $tag module
 published: false
 items:
   - header: Start here
-  - content: $page
-  - content: $assignment
+  - $(basename "$page")
+  - content: $(basename "$assignment")
     indent: 1
-  - content: $discussion
-  - content: $quiz
+  - $(basename "$discussion")
+  - $(basename "$quiz")
   - url: https://example.com
     title: A link
 EOF
@@ -122,11 +125,12 @@ everything is in sync
 EOF
 
 step "conflict on an HTML file"
-html=pages/$tag-html.html
+html=unfiled/$tag-html.page.html
 created="$created $html"
 printf '<!--canvas\ntitle: %s html\npublished: false\n-->\n<p>v1</p>\n' "$tag" >"$work/$html"
 cs push 2>/dev/null
 html_slug=$(cs url "$html" | sed 's#.*/pages/##')
+sleep 1 # updated_at has one-second resolution
 api -X PUT "$base/api/v1/courses/$course/pages/$html_slug" -d '{"wiki_page":{"body":"<p>canvas</p>"}}' >/dev/null
 sed -i 's#<p>v1</p>#<p>local</p>#' "$work/$html"
 expect "conflict" <<EOF
@@ -139,10 +143,11 @@ everything is in sync
 EOF
 
 step "mv keeps the link and updates modules"
-renamed=pages/$tag-renamed.md
+renamed=$mdir/$tag-renamed.page.md
 cs mv "$work/$page" "$work/$renamed" 2>/dev/null
 created=$(printf '%s' "$created" | sed "s#$page#$renamed#")
-grep -q "content: $renamed" "$work/$module" || fail "mv should update the module"
+page=$renamed
+grep -q "^  - $(basename "$renamed")\$" "$work/$module" || fail "mv should update the module"
 expect "mv" <<EOF
 modified locally     $module
 EOF
@@ -150,6 +155,43 @@ cs push 2>/dev/null
 expect "pushing the renamed module" <<EOF
 everything is in sync
 EOF
+
+step "mv moves a whole module"
+newdir=modules/$tag-moved
+cs mv "$work/$mdir" "$work/$newdir" 2>/dev/null
+created=$(printf '%s' "$created" | sed "s#$mdir/#$newdir/#g")
+set -- $created
+page=$1 assignment=$2 discussion=$3 quiz=$4 module=$5 html=$6
+mdir=$newdir
+cs check >/dev/null
+expect "moving the module" <<EOF
+modified locally     $module
+EOF
+cs push 2>/dev/null
+expect "pushing the moved module" <<EOF
+everything is in sync
+EOF
+commit "move the e2e module"
+
+step "assignment groups by name"
+if grep -q '^grading:' "$work/course.yml"; then
+	# grading: comes last in an imported course.yml, so this extends it.
+	printf '    - name: %s group\n' "$tag" >>"$work/course.yml"
+else
+	printf 'grading:\n  groups:\n    - name: %s group\n' "$tag" >>"$work/course.yml"
+fi
+sed -i "s/^published: false/published: false\ngroup: $tag group/" "$work/$assignment"
+cs check >/dev/null
+cs status 2>/dev/null | grep -q "^differs .*create group \"$tag group\"" || fail "status should show the new group"
+cs push 2>/dev/null
+expect "pushing the group" <<EOF
+everything is in sync
+EOF
+aid=$(cs url "$assignment" | sed 's#.*/assignments/##')
+gid=$(api "$base/api/v1/courses/$course/assignments/$aid" | grep -o '"assignment_group_id":[0-9]*' | cut -d: -f2)
+api "$base/api/v1/courses/$course/assignment_groups/$gid" | grep -q "\"name\":\"$tag group\"" || fail "the assignment should be in the new group"
+echo "assignment is in $tag group"
+commit "e2e assignment group"
 
 step "add a question to the quiz"
 cat >>"$work/$quiz" <<EOF

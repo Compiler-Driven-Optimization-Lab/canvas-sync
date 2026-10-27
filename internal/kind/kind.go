@@ -30,13 +30,58 @@ type Kind interface {
 	Check(data []byte) (title string, err error)
 }
 
+// Spec describes a kind's files. A file's name says its kind: a page is
+// name.page.html (or name.page.md, when the kind accepts Markdown), and so
+// on, wherever it is in the repository. A kind with a FileName, such as a
+// module's module.yml, has one file per directory instead.
 type Spec struct {
 	Key        string // name in course.yml and the state file, e.g. "pages"
-	Name       string // singular name used in messages
-	Dir        string // default local directory
+	Name       string // singular name used in messages and by "new", e.g. "page"
+	Suffix     string // marks the kind's files, e.g. "page" in name.page.html
+	FileName   string // the whole file name, for one-per-directory kinds
 	Ext        string // local file extension, including the dot
 	Markdown   bool   // whether .md files are rendered to Ext before pushing
 	ModuleType string // module item type that links to this kind, e.g. "Page"
+	// Authored files are written by hand, so pull overwrites them with
+	// Canvas's version only when forced.
+	Authored bool
+}
+
+// Exts returns the extensions the kind's files may have.
+func (s Spec) Exts() []string {
+	if s.Markdown {
+		return []string{s.Ext, ".md"}
+	}
+	return []string{s.Ext}
+}
+
+// Match reports whether a file name is one of the kind's files, and returns
+// its extension.
+func (s Spec) Match(name string) (ext string, ok bool) {
+	if s.FileName != "" {
+		return s.Ext, name == s.FileName
+	}
+	for _, ext := range s.Exts() {
+		stem, found := strings.CutSuffix(name, "."+s.Suffix+ext)
+		if found && stem != "" {
+			return ext, true
+		}
+	}
+	return "", false
+}
+
+// File returns the path of a new file for an object in dir ("" for the
+// repository root), named after its slug. A one-per-directory kind's file
+// goes in a new directory named after the slug.
+func (s Spec) File(dir, slug string) string {
+	name := slug + "." + s.Suffix + s.Ext
+	if s.FileName != "" {
+		name = slug + "/" + s.FileName
+	}
+	if dir == "" {
+		return name
+	}
+	return dir + "/" + name
 }
 
 // Remote is a Canvas object as listed.
@@ -46,6 +91,9 @@ type Remote struct {
 	Slug  string // suggested filename without extension; also a page's URL
 	// Version changes whenever the object's synced content changes in Canvas.
 	Version string
+	// Contains lists the content a module holds, in order, so that pulled
+	// content can be placed in its module's directory.
+	Contains []Ref
 }
 
 type Pushed struct {
@@ -61,7 +109,6 @@ type Pushed struct {
 // Target is a kind as configured for one course.
 type Target struct {
 	Kind     Kind
-	Dir      string
 	PullOnly bool
 }
 
@@ -110,6 +157,14 @@ type Index interface {
 // kinds in order so that referenced content is synced first.
 type Linker interface {
 	Link(Index)
+}
+
+// Relative is implemented by kinds whose files refer to other files by
+// paths relative to their own directory. The kind itself works with
+// repository paths; the syncer calls Relocate to convert a file's
+// references from one directory to another, "" meaning repository paths.
+type Relative interface {
+	Relocate(data []byte, from, to string) ([]byte, error)
 }
 
 // Renderer renders Markdown with the course's settings (see package render).

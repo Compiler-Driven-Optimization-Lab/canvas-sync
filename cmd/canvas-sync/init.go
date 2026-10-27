@@ -10,6 +10,7 @@ import (
 
 	"cdol-infra-canvas/internal/canvas"
 	"cdol-infra-canvas/internal/course"
+	"cdol-infra-canvas/internal/grading"
 	"cdol-infra-canvas/internal/syncer"
 )
 
@@ -18,14 +19,16 @@ func (a *app) initCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "init [course-url]",
 		Short: "Create a course repository, importing an existing course",
-		Long: `Write course.yml and the content directories into the repository given
-by -C (default: the current directory).
+		Long: `Write course.yml into the repository given by -C (default: the current
+directory).
 
 The course URL may be any URL inside the course, such as its home page or
 one of its pages. When CANVAS_TOKEN can read the course, init also records
-the course's name and pulls all of its content, so a course built in Canvas
-becomes a repository in one step. Without a URL, or without access, init
-writes a template to fill in and leaves the content directories empty.
+the course's name and assignment groups and pulls all of its content, so a
+course built in Canvas becomes a repository in one step: each module
+becomes a directory under modules/ holding its module.yml and its content,
+and content in no module goes in unfiled/. Without a URL, or without
+access, init writes a template to fill in.
 
 init does not run git init.`,
 		Example: `  canvas-sync init -C my-course https://canvas.example.edu/courses/123
@@ -41,6 +44,7 @@ init does not run git init.`,
 			baseURL, courseID := "https://canvas.example.edu", "REPLACE-with-course-id"
 			var client *canvas.Client
 			var name string
+			var groups grading.Config
 			if len(args) == 1 {
 				var err error
 				if baseURL, courseID, err = course.ParseURL(args[0]); err != nil {
@@ -56,6 +60,13 @@ init does not run git init.`,
 					} else {
 						client = c
 						name, _ = obj["name"].(string)
+						if groups, err = grading.Current(cmd.Context(), c, courseID); err != nil {
+							return err
+						}
+						if groups.Validate() != nil {
+							fmt.Fprintln(cmd.ErrOrStderr(), "warning: the course has assignment groups with the same name; rename them in Canvas, then list them under grading: in course.yml")
+							groups = grading.Config{}
+						}
 					}
 				}
 			}
@@ -63,7 +74,7 @@ init does not run git init.`,
 			if err := os.MkdirAll(a.dir, 0o755); err != nil {
 				return err
 			}
-			if err := os.WriteFile(cfgFile, course.Template(baseURL, courseID, name), 0o644); err != nil {
+			if err := os.WriteFile(cfgFile, course.Template(baseURL, courseID, name, groups), 0o644); err != nil {
 				return err
 			}
 			fmt.Fprintln(out, "wrote", cfgFile)
@@ -76,11 +87,6 @@ init does not run git init.`,
 			if err != nil {
 				return err
 			}
-			for _, t := range targets {
-				if err := os.MkdirAll(filepath.Join(a.dir, filepath.FromSlash(t.Dir)), 0o755); err != nil {
-					return err
-				}
-			}
 			if client == nil {
 				return nil
 			}
@@ -88,6 +94,7 @@ init does not run git init.`,
 			if err != nil {
 				return err
 			}
+			s.Warn = cmd.ErrOrStderr()
 			return s.Pull(cmd.Context(), nil)
 		},
 	}

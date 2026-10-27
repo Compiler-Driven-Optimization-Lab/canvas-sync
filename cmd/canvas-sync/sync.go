@@ -2,10 +2,13 @@ package main
 
 import (
 	"fmt"
+	"slices"
 
 	"github.com/spf13/cobra"
 
+	"cdol-infra-canvas/internal/course"
 	"cdol-infra-canvas/internal/dupes"
+	"cdol-infra-canvas/internal/grading"
 )
 
 const pathsHelp = `
@@ -27,9 +30,13 @@ func (a *app) statusCmd() *cobra.Command {
   deleted locally     push --prune deletes it in Canvas
   only in Canvas      pull adds the file
   deleted in Canvas   push --force recreates it
+
+Assignment groups listed under grading: in course.yml that differ from
+Canvas are shown as "differs" (push updates Canvas), and groups only in
+Canvas as "only in Canvas" (push --prune deletes them when empty).
 ` + pathsHelp,
 		Example: `  canvas-sync status
-  canvas-sync status pages quizzes/quiz-1.md`,
+  canvas-sync status modules/week-1 unfiled/syllabus.page.md`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, err := a.open(cmd)
 			if err != nil {
@@ -44,12 +51,23 @@ func (a *app) statusCmd() *cobra.Command {
 			if err != nil {
 				return err
 			}
+			changes, err := s.gradingPlan(cmd, paths)
+			if err != nil {
+				return err
+			}
 			out := cmd.OutOrStdout()
-			if len(items) == 0 {
+			if len(items) == 0 && len(changes) == 0 {
 				fmt.Fprintln(out, "everything is in sync")
 			}
 			for _, it := range items {
 				fmt.Fprintf(out, "%-20s %s\n", it.Change, it.Path)
+			}
+			for _, ch := range changes {
+				label := "differs"
+				if !ch.Local {
+					label = "only in Canvas"
+				}
+				fmt.Fprintf(out, "%-20s %s: %s\n", label, course.File, ch.What)
 			}
 			return nil
 		},
@@ -64,10 +82,15 @@ func (a *app) pullCmd() *cobra.Command {
 		Long: `Write changes made in Canvas into local files, and add files for objects
 that exist only in Canvas. A file edited locally since the last sync is
 never overwritten unless --force is given. Markdown files are never
-overwritten, since Canvas's HTML cannot be turned back into them.
+overwritten, since Canvas's HTML cannot be turned back into them, and
+module.yml files only with --force, since they are written by hand.
+
+New content goes in the directory of the first module that lists it, and
+in unfiled/ when no module does; new modules become directories under
+modules/. course.yml is never changed.
 ` + pathsHelp,
 		Example: `  canvas-sync pull
-  canvas-sync pull --dry-run modules`,
+  canvas-sync pull --dry-run modules/week-1`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, err := a.open(cmd)
 			if err != nil {
@@ -98,12 +121,14 @@ Canvas since the last sync is never overwritten unless --force is given;
 of creating a duplicate. Files deleted locally are deleted in Canvas only
 with --prune.
 
-Content types marked "mode: pull" in course.yml are never pushed. After a
-push, commit .canvas-state.json and any quiz or module files that push
-rewrote with new IDs.
+Assignment groups listed under grading: in course.yml are created and
+updated first, so content can join them; --prune also deletes empty groups
+that are not listed. Content types marked "mode: pull" in course.yml are
+never pushed. After a push, commit .canvas-state.json and any .quiz.yml
+files that push rewrote with new item IDs.
 ` + pathsHelp,
 		Example: `  canvas-sync push --dry-run
-  canvas-sync push pages/syllabus.md
+  canvas-sync push modules/week-1
   canvas-sync push --prune --dry-run   # review deletions first`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			s, err := a.open(cmd)
@@ -116,6 +141,9 @@ rewrote with new IDs.
 				return err
 			}
 			s.syncer.DryRun, s.syncer.Force, s.syncer.Prune = dryRun, force, prune
+			if err := s.pushGrading(cmd, paths, dryRun, prune); err != nil {
+				return err
+			}
 			return s.syncer.Push(cmd.Context(), paths)
 		},
 	}
@@ -145,4 +173,50 @@ To remove the suggested copies, delete their files and run
 			return dupes.Report(cmd.Context(), s.client, s.cfg.Canvas.CourseID, a.dir, s.targets, s.syncer.Tracked, cmd.OutOrStdout())
 		},
 	}
+}
+
+// gradingPlan returns the assignment group changes push would make, when
+// course.yml manages grading and paths include it.
+func (s *session) gradingPlan(cmd *cobra.Command, paths []string) ([]grading.Change, error) {
+	g := s.cfg.Grading
+	if g.Weighted == nil && len(g.Groups) == 0 {
+		return nil, nil
+	}
+	if len(paths) > 0 && !slices.Contains(paths, course.File) && !slices.Contains(paths, ".") {
+		return nil, nil
+	}
+	return grading.Plan(cmd.Context(), s.client, s.cfg.Canvas.CourseID, g)
+}
+
+func (s *session) pushGrading(cmd *cobra.Command, paths []string, dryRun, prune bool) error {
+	changes, err := s.gradingPlan(cmd, paths)
+	if err != nil {
+		return err
+	}
+	out := cmd.OutOrStdout()
+	prefix := ""
+	if dryRun {
+		prefix = "(dry run) "
+	}
+	for _, ch := range changes {
+		if !ch.Local && !prune {
+			fmt.Fprintf(out, "skip    %s: %s: not listed; push --prune to delete it\n", course.File, ch.What)
+			continue
+		}
+		if ch.Blocked != "" {
+			fmt.Fprintf(out, "skip    %s: %s: %s\n", course.File, ch.What, ch.Blocked)
+			continue
+		}
+		fmt.Fprintf(out, "%s%-7s %s: %s\n", prefix, "update", course.File, ch.What)
+		if dryRun {
+			continue
+		}
+		if err := ch.Apply(cmd.Context()); err != nil {
+			return fmt.Errorf("%s: %w", course.File, err)
+		}
+	}
+	if len(changes) > 0 {
+		s.cfg.Groups().Reset()
+	}
+	return nil
 }

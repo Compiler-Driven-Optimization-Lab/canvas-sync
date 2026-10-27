@@ -7,28 +7,43 @@ example course in `examples/cdol-infra/`.
 
 ## Course repository layout
 
+A course is organized by module. Each module is a directory holding a
+`module.yml`, which lists the module's items in order, beside the module's
+content. A file's name says what it is:
+
 ```
-course.yml           Canvas instance, course ID, content and rendering settings
-pages/                pages (.html, or .md rendered through layouts)
-assignments/          assignment descriptions
-discussions/          discussion topics, graded or not
-quizzes/              New Quizzes, one YAML file each, items included
-classic-quizzes/      classic quiz settings and descriptions
-modules/              modules, one YAML file each, listing synced files
-layouts/              templates for Markdown pages (optional)
-.canvas-state.json    written by canvas-sync; commit it
+course.yml                                Canvas instance, course ID, grading, rendering
+modules/week-1/module.yml                 the module: settings and items, in order
+modules/week-1/overview.page.md           a page (.page.md, or .page.html)
+modules/week-1/lab-1.assignment.md        an assignment
+modules/week-1/check-in.discussion.md     a discussion topic, graded or not
+modules/week-1/caches.quiz.md             a New Quiz (.quiz.md text, or .quiz.yml)
+modules/week-1/survey.classic-quiz.html   a classic quiz's settings and description
+unfiled/syllabus.page.md                  content in no module
+layouts/                                  templates for Markdown files (optional)
+.canvas-state.json                        written by canvas-sync; commit it
 ```
 
-Start one from any URL inside an existing course:
+The name, not the directory, decides: content can be anywhere, and moving
+it between directories changes nothing in Canvas. `pull` writes new
+content into the directory of the first module that lists it, or into
+`unfiled/`, and new modules as directories under `modules/`.
+
+Start a repository from any URL inside an existing course:
 
 ```sh
 canvas-sync init -C my-course https://canvas.ualberta.ca/courses/37629
 ```
 
-This writes `course.yml` and the content directories. If `CANVAS_TOKEN` can
-read the course, it also records the course name and pulls everything.
-Without access it leaves an empty scaffold; run `pull` once access works.
+This writes `course.yml`. If `CANVAS_TOKEN` can read the course, it also
+records the course name and assignment groups and pulls everything.
+Without access it writes only `course.yml`; run `pull` once access works.
 Run `git init` in the new directory yourself.
+
+A repository in the old layout (`pages/`, `assignments/`, `modules/x.yml`,
+...) is converted by `canvas-sync reorganize`, which moves every file with
+`git mv` along with its sync state, rewrites module files, and replaces
+assignment group IDs with names. Run it when `status` is clean.
 
 ### `course.yml`
 
@@ -39,21 +54,22 @@ canvas:
 
 # Optional. When present, only the listed types are synced.
 content:
-  pages:
-    dir: pages
+  pages: {}
   assignments:
-    dir: assignments
     defaults:                  # header values used when a file omits them
       published: false
-  discussions:
-    dir: discussions
   quizzes:
-    dir: quizzes
     mode: pull                 # kept up to date from Canvas, never pushed
-  classic_quizzes:
-    dir: classic-quizzes
-  modules:
-    dir: modules
+  modules: {}
+
+grading:                       # optional; see "Assignment groups"
+  weighted: true
+  groups:
+    - name: Labs
+      weight: 60
+    - name: Quizzes
+      weight: 40
+      drop_lowest: 1
 
 vars:                          # optional; see "Markdown pages"
   instructor: Ayrton Chilibeck
@@ -72,32 +88,36 @@ Unknown keys, unknown content types and invalid values are errors.
 ## Developer workflow
 
 ```sh
-canvas-sync new pages "Week 3 overview"      # or assignments, discussions, quizzes, modules
-$EDITOR pages/week-3-overview.md
+canvas-sync new module "Week 3"                         # modules/week-3/module.yml
+canvas-sync new page "Week 3 overview" -m modules/week-3  # created and listed in the module
+canvas-sync new quiz "Caches" -m modules/week-3          # or assignment, discussion
+$EDITOR modules/week-3/module.yml                       # order the items
 canvas-sync check                            # offline: headers, Markdown, quizzes, modules
 canvas-sync status                           # what differs from Canvas
 canvas-sync push --dry-run                   # what a push would do
-git commit -am "Week 3 overview"             # CI previews on the pull request
+git commit -am "Week 3"                      # CI previews on the pull request
 git push                                     # and publishes when it merges
-canvas-sync url pages/week-3-overview.md     # open it in Canvas
-canvas-sync mv pages/old.md pages/new.md     # rename without losing the link
+canvas-sync url modules/week-3/caches.quiz.md        # open it in Canvas
+canvas-sync mv modules/week-3 modules/caches         # rename without losing links
 ```
 
-Link `scripts/pre-commit` as `.git/hooks/pre-commit` to run `check` before
-every commit; it needs no token. `scripts/sandbox-test.sh COURSE_URL`
-exercises every command end to end against a sandbox course, deleting what
-it creates.
+`check` also warns about content in a module's directory that its
+`module.yml` does not list, and about `.md`, `.html` and `.yml` files whose
+names give no kind. Link `scripts/pre-commit` as `.git/hooks/pre-commit` to
+run `check` before every commit; it needs no token.
+`scripts/sandbox-test.sh COURSE_URL` exercises every command end to end
+against a sandbox course, deleting what it creates.
 
 ## Content types
 
 | Key | Canvas API | Local file |
 |---|---|---|
-| `pages` | `/api/v1/.../pages` | `.html` or `.md` |
-| `assignments` | `/api/v1/.../assignments`, excluding quizzes and graded discussions | `.html` or `.md` |
-| `discussions` | `/api/v1/.../discussion_topics` (not announcements) | `.html` or `.md` |
-| `quizzes` | New Quizzes, `/api/quiz/v1/.../quizzes` and their items | `.yml`, or `.md` text quizzes |
-| `classic_quizzes` | `/api/v1/.../quizzes`; settings and description, not questions | `.html` or `.md` |
-| `modules` | `/api/v1/.../modules` and their items | `.yml` |
+| `pages` | `/api/v1/.../pages` | `name.page.html` or `.page.md` |
+| `assignments` | `/api/v1/.../assignments`, excluding quizzes and graded discussions | `name.assignment.html` or `.md` |
+| `discussions` | `/api/v1/.../discussion_topics` (not announcements) | `name.discussion.html` or `.md` |
+| `quizzes` | New Quizzes, `/api/quiz/v1/.../quizzes` and their items | `name.quiz.yml`, or `.quiz.md` text quizzes |
+| `classic_quizzes` | `/api/v1/.../quizzes`; settings and description, not questions | `name.classic-quiz.html` or `.md` |
+| `modules` | `/api/v1/.../modules` and their items | `module.yml` |
 
 Kinds are synced in this order, modules last, so that a module can list
 content created in the same push.
@@ -130,9 +150,11 @@ with what Canvas reports, and any it did not keep are printed as warnings.
 | Key | Header keys |
 |---|---|
 | pages | `title`, `published`, `front_page`, `editing_roles` |
-| assignments | `title`, `published`, `points_possible`, `grading_type`, `submission_types`, `due_at`, `unlock_at`, `lock_at` |
-| discussions | `title`, `published`, `discussion_type`, `pinned`, `require_initial_post`, `allow_rating`, `delayed_post_at`, `lock_at`, `points_possible`, `due_at` |
-| classic_quizzes | `title`, `published`, `quiz_type`, `time_limit`, `allowed_attempts`, `shuffle_answers`, `due_at`, `unlock_at`, `lock_at` |
+| assignments | `title`, `published`, `points_possible`, `grading_type`, `group`, `submission_types`, `due_at`, `unlock_at`, `lock_at` |
+| discussions | `title`, `published`, `discussion_type`, `pinned`, `require_initial_post`, `allow_rating`, `delayed_post_at`, `lock_at`, `points_possible`, `group`, `due_at` |
+| classic_quizzes | `title`, `published`, `quiz_type`, `time_limit`, `allowed_attempts`, `shuffle_answers`, `group`, `due_at`, `unlock_at`, `lock_at` |
+
+`group` is an assignment group's name; see "Assignment groups".
 
 ### New Quizzes
 
@@ -154,7 +176,7 @@ stable and no credentials end up in git.
 
 ### Text quizzes
 
-A quiz can also be written as `quizzes/name.md` in the plain-text format of
+A quiz can also be written as `name.quiz.md` in the plain-text format of
 [text2qti](https://github.com/gpoore/text2qti), so that questions are
 content and canvas-sync generates the item structure, choice IDs and HTML:
 
@@ -196,7 +218,7 @@ canvas-sync adds, as extensions text2qti does not read:
 
 | Extension | Syntax |
 |---|---|
-| Front matter | `---` YAML with title, published, points_possible, due dates, instructions, quiz_settings |
+| Front matter | `---` YAML with title, published, points_possible, group, due dates, instructions, quiz_settings |
 | Fill in multiple blanks | `[[answer]]` in question text; `[[~2: answer]]` (edit distance), `[[contains: x]]`, `[[regex: p]]`, `[[select: *right \| wrong]]` (dropdown) |
 | Formula questions | `Formula: 1 / (1 - F + F/n)`, `Var: F [0, 1] 2` (range, decimal places), `Answers: 10 +- 1% sci` |
 | Precise numerical answers | `=   1.345 sig 4`, `=   1.35 dp 2`, exact decimals, several `=` lines |
@@ -218,11 +240,11 @@ questions updates the quiz in place and keeps students' responses with
 their questions. Like Markdown pages, text quizzes only go one way.
 
 ```sh
-canvas-sync quiz convert --write quizzes/quiz-1.yml   # replace a pulled quiz with its text form
-canvas-sync quiz build quizzes/quiz-1.md         # print the structured .yml it compiles to
-canvas-sync quiz check quizzes/*.md              # validate
-canvas-sync quiz check --text2qti quizzes/x.md    # also reject extensions
-canvas-sync quiz export quizzes/x.md > x.txt     # a file text2qti reads, for QTI export
+canvas-sync quiz convert --write modules/w1/quiz-1.quiz.yml  # replace a pulled quiz with its text form
+canvas-sync quiz build modules/w1/quiz-1.quiz.md         # print the structured .yml it compiles to
+canvas-sync quiz check modules/*/*.quiz.md               # validate
+canvas-sync quiz check --text2qti modules/w1/x.quiz.md   # also reject extensions
+canvas-sync quiz export modules/w1/x.quiz.md > x.txt     # a file text2qti reads, for QTI export
 ```
 
 `convert` turns HTML into Markdown (dropping styling), questions with no
@@ -232,38 +254,62 @@ first push after converting rewrites the items' HTML once.
 
 ### Modules
 
-Each module is one YAML file. Items refer to synced content by the path of
-its file, so they survive renames in Canvas and can point at content that
-is created in the same push:
+A module is a `module.yml` in its own directory. Items refer to synced
+content by the path of its file, relative to the module's directory (or
+from the repository root with a leading `/`), so they survive renames in
+Canvas and can point at content created in the same push. The order of
+`items` is the order in Canvas; file names play no part in it.
 
 ```yaml
 name: Week 1
 published: true
-prerequisites: [modules/orientation.yml]
+position: 2
+prerequisites: [../orientation]   # module directories, or Canvas module IDs
 items:
   - header: Readings
-  - content: pages/syllabus.md
-    completion: {type: must_view}
-  - content: quizzes/quiz-1.yml
+  - overview.page.md              # a content item, by path
+  - content: caches.quiz.md
     indent: 1
+    completion: {type: must_view}
+  - /unfiled/syllabus.page.md
   - url: https://example.com/slides
     title: Slides
     new_tab: true
-  - type: File                 # files and tools are not synced, so they
-    content_id: "9082184"      # are referred to by their Canvas IDs
+  - type: File                    # files and tools are not synced, so they
+    content_id: "9082184"         # are referred to by their Canvas IDs
     title: midterm-solutions.pdf
 ```
 
-Like quizzes, a module file mirrors the module: `push` matches items by
-`id`, updates, adds, deletes and reorders them to match the file, and
-rewrites the file with the IDs of new items. A content item takes its title
-and publication from its content; only headers, links, files and tools
-have their own. Content that is linked from a module but not synced is
-pulled as `type` with `content_id` or `page_url`.
+`push` makes the module's items match the file. It matches each item to an
+existing Canvas item by what it links to (preferring one with the same
+title and URL, so editing a header or a link updates it in place), then
+adds, deletes and reorders items. `module.yml` holds no Canvas IDs and push
+never rewrites it, so comments and formatting are yours; `pull` rewrites a
+module changed in Canvas only with `--force`. A content item takes its
+title and publication from its content; only headers, links, files and
+tools have their own. Content that is linked from a module but not synced
+is pulled as `type` with `content_id` or `page_url`.
+
+Setting a module's `published` publishes or unpublishes all of its items in
+Canvas, so push sends it only when it changes, and warns.
+
+### Assignment groups
+
+`grading:` in `course.yml` lists the gradebook's assignment groups in
+order, with optional `weight` (percent), `drop_lowest` and `drop_highest`,
+and `weighted` sets whether the final grade weights them. Assignments,
+graded discussions, classic quizzes and New Quizzes join a group by name:
+`group: Labs`. `status` shows groups that differ from Canvas; `push`
+creates and updates them before pushing content, and with `--prune` deletes
+groups that are not listed, unless they still hold assignments (Canvas
+would delete those too). Without `grading:`, groups are left as they are in
+Canvas and `group:` may name any of them. `init` and `reorganize` write
+the course's current groups.
 
 ## Markdown pages
 
-Any HTML type also accepts `name.md` in place of `name.html`. Its header can
+Any HTML type also accepts `name.page.md` in place of `name.page.html` (and
+so on for the other kinds). Its header can
 be YAML front matter (or the same `<!--canvas` comment as HTML files), plus
 `layout` and `vars`, which are used for rendering rather than sent:
 
@@ -310,7 +356,7 @@ style marks every page that uses it as modified. Markdown files only go one
 way: an edit made in Canvas is reported, but `pull` never overwrites the
 Markdown, and `push --force` replaces the Canvas edit.
 
-`examples/cdol-infra` holds the CDOL home page as `pages/home-page.md` with
+`examples/cdol-infra` holds the CDOL home page as `unfiled/home-page.page.md` with
 its banner, navigation and footer in `layouts/`, and the instructor's name
 and Discord link in `course.yml`'s vars.
 
@@ -328,7 +374,7 @@ canvas-sync push --dry-run             # preview
 canvas-sync push
 canvas-sync push --prune               # also delete what was deleted locally
 canvas-sync dupes                      # find copies left by course imports
-canvas-sync -C ../other-course push pages/home.md  # paths may be relative to -C
+canvas-sync -C ../other-course push unfiled/home.page.md  # paths may be relative to -C
 ```
 
 `status` reports each file as new locally, modified locally, modified in
@@ -359,7 +405,7 @@ repository. Outside a git repository nothing is ignored.
 ### Submissions
 
 ```sh
-canvas-sync submissions assignments/lab-1.html -o ~/grading
+canvas-sync submissions modules/week-1/lab-1.assignment.md -o ~/grading
 canvas-sync submissions --all -o ~/grading --attempts
 ```
 
@@ -391,14 +437,15 @@ canvas-sync push --prune
 Modules duplicated by the import show up in the report too. Deleting a
 page also removes the module items that link to it, so decide which copy
 of each module to keep first, then keep the content that module links to;
-after `push --prune`, run `pull` to update the affected module files. Deleted pages can be restored from the course's
+after `push --prune`, remove the deleted items from the affected
+`module.yml` files (or `pull --force` them). Deleted pages can be restored from the course's
 `/undelete` page.
 
 ## Running in CI
 
 In CI the course repository is the source of truth: pull requests preview
 what would change, and the default branch publishes, then commits
-`.canvas-state.json` (and quiz and module files push rewrote with new IDs)
+`.canvas-state.json` (and `.quiz.yml` files push rewrote with new IDs)
 back with `[skip ci]`, so the next run knows what is synced. Both
 templates run `scripts/ci-sync.sh` and allow one sync at a time.
 
@@ -421,8 +468,9 @@ variables documented at its top.
 
 HTML-bodied types are described as data in `internal/resource/kind.go`;
 anything with the usual `/api/v1/courses/:id/<collection>` endpoints can be
-added as another `resource.Kind`. Types with other shapes implement the
+added as another `resource.Kind`, with a `Suffix` naming its files. Types with other shapes implement the
 `kind.Kind` interface, as `internal/newquiz` does; one that refers to other
-synced content implements `kind.Linker`, as `internal/modules` does.
+synced content implements `kind.Linker`, and `kind.Relative` when it refers
+to files by relative path, as `internal/modules` does.
 Register any of them in
 `course.Kinds`.

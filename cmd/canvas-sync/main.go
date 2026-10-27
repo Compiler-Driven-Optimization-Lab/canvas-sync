@@ -78,10 +78,23 @@ func newRoot() *cobra.Command {
 quizzes and modules in sync with files in a course repository: a git
 repository with a course.yml at its root.
 
-Pages, assignments and discussions are HTML or Markdown files with a
-metadata header; quizzes are YAML or text2qti-style text; modules are YAML
-that refer to the other files by path. .canvas-state.json records what was
-last synced and should be committed. Files ignored by git, or listed in a
+The repository is organized by module: each module is a directory holding
+a module.yml, which lists the module's items in order, and the module's
+content, in files named by kind:
+
+  modules/week-1/module.yml
+  modules/week-1/overview.page.md          pages: .page.md or .page.html
+  modules/week-1/lab-1.assignment.md       assignments
+  modules/week-1/check-in.discussion.md    discussions
+  modules/week-1/caches.quiz.md            New Quizzes: .quiz.md or .quiz.yml
+  modules/week-1/survey.classic-quiz.html  classic quizzes (settings only)
+  unfiled/syllabus.page.md                 content in no module
+
+Content files may be anywhere, though; the name, not the directory, says
+what a file is. Markdown and HTML files have a metadata header; text
+quizzes use text2qti's syntax. course.yml holds the course's settings,
+including its assignment groups. .canvas-state.json records what was last
+synced and should be committed. Files ignored by git, or listed in a
 .canvasignore file, are left out.
 
 Commands that talk to Canvas read an API access token from CANVAS_TOKEN
@@ -89,7 +102,8 @@ Commands that talk to Canvas read an API access token from CANVAS_TOKEN
 		Example: `  canvas-sync init -C my-course https://canvas.example.edu/courses/123
   canvas-sync status
   canvas-sync push --dry-run
-  canvas-sync push pages/syllabus.md`,
+  canvas-sync new page "Week 3 overview" -m modules/week-3
+  canvas-sync push modules/week-3`,
 		SilenceUsage:  true, // runtime errors are not usage errors
 		SilenceErrors: true, // main prints them once
 	}
@@ -103,7 +117,7 @@ Commands that talk to Canvas read an API access token from CANVAS_TOKEN
 		c.GroupID = "sync"
 		root.AddCommand(c)
 	}
-	for _, c := range []*cobra.Command{a.checkCmd(), a.newCmd(), a.mvCmd(), a.urlCmd(), a.quizCmd(), a.submissionsCmd(), a.dupesCmd()} {
+	for _, c := range []*cobra.Command{a.checkCmd(), a.newCmd(), a.mvCmd(), a.urlCmd(), a.quizCmd(), a.submissionsCmd(), a.dupesCmd(), a.reorganizeCmd()} {
 		c.GroupID = "tools"
 		root.AddCommand(c)
 	}
@@ -145,6 +159,20 @@ func (a *app) open(cmd *cobra.Command) (*session, error) {
 	s.Render = renderer
 	s.Warn = cmd.ErrOrStderr()
 	return &session{cfg: cfg, targets: targets, client: client, syncer: s}, nil
+}
+
+// offlineSyncer opens the course repository without connecting to Canvas,
+// for commands that only look at local files.
+func (a *app) offlineSyncer() (*syncer.Syncer, error) {
+	cfg, err := a.config()
+	if err != nil {
+		return nil, err
+	}
+	targets, err := cfg.Targets()
+	if err != nil {
+		return nil, err
+	}
+	return syncer.New(nil, cfg.Canvas.CourseID, a.dir, targets, io.Discard)
 }
 
 func (a *app) config() (*course.Config, error) {

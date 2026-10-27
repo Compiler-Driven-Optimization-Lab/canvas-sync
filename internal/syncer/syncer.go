@@ -1,5 +1,9 @@
 // Package syncer compares local content files with a Canvas course and moves
 // changes in either direction.
+//
+// Content files may be anywhere in the repository; a file's name says its
+// kind (see kind.Spec). Content pulled from Canvas is written into the
+// directory of the first module that lists it, or into Unfiled.
 package syncer
 
 import (
@@ -7,9 +11,11 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"io/fs"
 	"os"
 	"path"
 	"path/filepath"
+	"slices"
 	"sort"
 	"strings"
 
@@ -17,6 +23,9 @@ import (
 	"cdol-infra-canvas/internal/kind"
 	"cdol-infra-canvas/internal/modules"
 )
+
+// Unfiled is the directory pulled content that no module lists goes in.
+const Unfiled = "unfiled"
 
 type Change int
 
@@ -127,9 +136,20 @@ func New(client *canvas.Client, courseID, root string, targets []kind.Target, ou
 // when any are given (a path may be a file or a directory).
 func (s *Syncer) Status(ctx context.Context, paths []string) ([]Item, error) {
 	clear(s.refs)
+	files, err := s.Files()
+	if err != nil {
+		return nil, err
+	}
+	remotes := make([][]kind.Remote, len(s.Targets))
+	for i, t := range s.Targets {
+		if remotes[i], err = t.Kind.List(ctx, s.Client, s.CourseID); err != nil {
+			return nil, fmt.Errorf("listing %s: %w", t.Kind.Spec().Key, err)
+		}
+	}
+	fresh := s.place(remotes)
 	var items []Item
 	for i, t := range s.Targets {
-		targetItems, err := s.targetStatus(ctx, t)
+		targetItems, err := s.targetStatus(t, remotes[i], files[t.Kind.Spec().Key], fresh)
 		if err != nil {
 			return nil, err
 		}
@@ -155,21 +175,75 @@ func (s *Syncer) Tracked(t kind.Target) map[string]string {
 	return out
 }
 
-func (s *Syncer) targetStatus(ctx context.Context, t kind.Target) ([]Item, error) {
-	spec := t.Kind.Spec()
-	remotes, err := t.Kind.List(ctx, s.Client, s.CourseID)
-	if err != nil {
-		return nil, fmt.Errorf("listing %s: %w", spec.Key, err)
+// place chooses the paths that pull writes untracked Canvas objects to,
+// keyed by kind and ID: a module's file goes in a new directory under
+// modules/, and content in the directory of the first module that lists it,
+// or in Unfiled.
+func (s *Syncer) place(remotes [][]kind.Remote) map[string]string {
+	tracked := map[string]string{}
+	taken := map[string]bool{}
+	for p, e := range s.state.Entries {
+		tracked[e.Kind+"/"+e.ID] = p
+		taken[p] = true
 	}
+	fresh := map[string]string{}
+	claim := func(spec kind.Spec, dir string, r kind.Remote) string {
+		p := spec.File(dir, r.Slug)
+		if taken[p] {
+			p = spec.File(dir, r.Slug+"-"+r.ID)
+		}
+		taken[p] = true
+		fresh[spec.Key+"/"+r.ID] = p
+		return p
+	}
+	home := map[kind.Ref]string{}
+	for i, t := range s.Targets {
+		spec := t.Kind.Spec()
+		if spec.Key != "modules" {
+			continue
+		}
+		for _, r := range remotes[i] {
+			p, ok := tracked[spec.Key+"/"+r.ID]
+			if !ok {
+				p = claim(spec, "modules", r)
+			}
+			for _, c := range r.Contains {
+				if _, ok := home[c]; !ok {
+					home[c] = path.Dir(p)
+				}
+			}
+		}
+	}
+	for i, t := range s.Targets {
+		spec := t.Kind.Spec()
+		if spec.Key == "modules" {
+			continue
+		}
+		for _, r := range remotes[i] {
+			if _, ok := tracked[spec.Key+"/"+r.ID]; ok {
+				continue
+			}
+			c := kind.Ref{ModuleType: spec.ModuleType, ID: r.ID}
+			if spec.ModuleType == "Page" {
+				c = kind.Ref{ModuleType: "Page", Slug: r.Slug}
+			}
+			dir, ok := home[c]
+			if !ok {
+				dir = Unfiled
+			}
+			claim(spec, dir, r)
+		}
+	}
+	return fresh
+}
+
+func (s *Syncer) targetStatus(t kind.Target, remotes []kind.Remote, files []string, fresh map[string]string) ([]Item, error) {
+	spec := t.Kind.Spec()
 	remote := map[string]*kind.Remote{}
 	for i := range remotes {
 		remote[remotes[i].ID] = &remotes[i]
 	}
 
-	files, err := s.localFiles(t)
-	if err != nil {
-		return nil, err
-	}
 	// Ignored files are left alone: not pushed, never reported deleted (so
 	// prune cannot delete their objects) and not pulled.
 	var candidates []string
@@ -220,12 +294,11 @@ func (s *Syncer) targetStatus(ctx context.Context, t kind.Target) ([]Item, error
 	}
 
 	tracked := map[string]bool{}
-	taken := map[string]bool{}
 	for p, e := range s.state.Entries {
 		if e.Kind != spec.Key {
 			continue
 		}
-		tracked[e.ID], taken[p] = true, true
+		tracked[e.ID] = true
 		if onDisk[p] || ignored[p] {
 			continue
 		}
@@ -247,22 +320,17 @@ func (s *Syncer) targetStatus(ctx context.Context, t kind.Target) ([]Item, error
 		}
 	}
 	sort.Strings(ids)
-	var fresh []Item
+	var pulled []Item
 	var freshPaths []string
 	for _, id := range ids {
-		r := remote[id]
-		p := t.Dir + "/" + r.Slug + spec.Ext
-		if taken[p] {
-			p = t.Dir + "/" + r.Slug + "-" + id + spec.Ext
-		}
-		taken[p] = true
-		fresh = append(fresh, Item{Path: p, Target: t, ID: id, Change: RemoteNew, remote: r})
+		p := fresh[spec.Key+"/"+id]
+		pulled = append(pulled, Item{Path: p, Target: t, ID: id, Change: RemoteNew, remote: remote[id]})
 		freshPaths = append(freshPaths, p)
 	}
 	if ignored, err = s.ignored(freshPaths); err != nil {
 		return nil, err
 	}
-	for _, it := range fresh {
+	for _, it := range pulled {
 		if !ignored[it.Path] {
 			items = append(items, it)
 		}
@@ -270,40 +338,67 @@ func (s *Syncer) targetStatus(ctx context.Context, t kind.Target) ([]Item, error
 	return items, nil
 }
 
-// localFiles lists a target's files. A kind that accepts Markdown may have
-// foo.md in place of foo.html, but not both.
-func (s *Syncer) localFiles(t kind.Target) ([]string, error) {
-	spec := t.Kind.Spec()
-	exts := []string{spec.Ext}
-	if spec.Markdown {
-		exts = append(exts, ".md")
-	}
-	var files []string
+// Files finds every content file in the repository, outside directories
+// whose names start with a dot, keyed by kind. A kind that accepts Markdown
+// may have foo.page.md in place of foo.page.html, but not both.
+func (s *Syncer) Files() (map[string][]string, error) {
+	files := map[string][]string{}
 	stems := map[string]string{}
-	for _, ext := range exts {
-		matches, err := filepath.Glob(filepath.Join(s.Root, filepath.FromSlash(t.Dir), "*"+ext))
+	err := filepath.WalkDir(s.Root, func(abs string, d fs.DirEntry, err error) error {
 		if err != nil {
-			return nil, err
+			return err
 		}
-		for _, m := range matches {
-			p := t.Dir + "/" + filepath.Base(m)
+		if d.IsDir() {
+			if abs != s.Root && strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(s.Root, abs)
+		if err != nil {
+			return err
+		}
+		p := filepath.ToSlash(rel)
+		for _, t := range s.Targets {
+			spec := t.Kind.Spec()
+			ext, ok := spec.Match(d.Name())
+			if !ok {
+				continue
+			}
 			stem := strings.TrimSuffix(p, ext)
 			if other, ok := stems[stem]; ok {
-				return nil, fmt.Errorf("%s and %s describe the same %s; keep one", other, p, spec.Name)
+				return fmt.Errorf("%s and %s describe the same %s; keep one", other, p, spec.Name)
 			}
 			stems[stem] = p
-			files = append(files, p)
+			files[spec.Key] = append(files[spec.Key], p)
 		}
-	}
-	return files, nil
+		return nil
+	})
+	return files, err
 }
 
-// load reads a local file, rendering Markdown into the file it stands for:
-// an HTML page, or the kind's own format for a kind.Compiler.
+// dir returns the directory of a repository path, "" for the root.
+func dir(p string) string {
+	if d := path.Dir(p); d != "." {
+		return d
+	}
+	return ""
+}
+
+// load reads a local file in the form the kind pushes: Markdown rendered
+// into the file it stands for (an HTML page, or the kind's own format for a
+// kind.Compiler), and a kind.Relative file's references made repository
+// paths.
 func (s *Syncer) load(p string, k kind.Kind) ([]byte, error) {
 	data, err := os.ReadFile(s.abs(p))
-	if err != nil || !isMarkdown(p, k.Spec()) {
-		return data, err
+	if err != nil {
+		return nil, err
+	}
+	if r, ok := k.(kind.Relative); ok {
+		return r.Relocate(data, dir(p), "")
+	}
+	if !isMarkdown(p, k.Spec()) {
+		return data, nil
 	}
 	if s.Render == nil {
 		return nil, errors.New("markdown rendering is not configured")
@@ -335,6 +430,10 @@ func (s *Syncer) Pull(ctx context.Context, paths []string) error {
 			}
 			if it.Change == Conflict && !s.Force {
 				s.skip(it, "modified in both; pull --force to replace it with the Canvas version")
+				continue
+			}
+			if it.Target.Kind.Spec().Authored && !s.Force {
+				s.skip(it, "modified in Canvas; pull --force to rewrite the file from Canvas (dropping its comments), or push --force to restore the repository's version")
 				continue
 			}
 			err = s.pull(ctx, it)
@@ -521,7 +620,13 @@ func (s *Syncer) pull(ctx context.Context, it Item) error {
 	if s.DryRun {
 		return nil
 	}
-	data, err := it.Target.Kind.Fetch(ctx, s.Client, s.CourseID, it.ID)
+	k := it.Target.Kind
+	data, err := k.Fetch(ctx, s.Client, s.CourseID, it.ID)
+	if err == nil {
+		if r, ok := k.(kind.Relative); ok {
+			data, err = r.Relocate(data, "", dir(it.Path))
+		}
+	}
 	if err != nil {
 		return fmt.Errorf("%s: %w", it.Path, err)
 	}
@@ -532,10 +637,14 @@ func (s *Syncer) pull(ctx context.Context, it Item) error {
 	if err := os.WriteFile(file, data, 0o644); err != nil {
 		return err
 	}
+	loaded, err := s.load(it.Path, k)
+	if err != nil {
+		return fmt.Errorf("%s: %w", it.Path, err)
+	}
 	s.state.Entries[it.Path] = &Entry{
-		Kind:    it.Target.Kind.Spec().Key,
+		Kind:    k.Spec().Key,
 		ID:      it.ID,
-		Hash:    kind.Hash(data),
+		Hash:    kind.Hash(loaded),
 		Version: it.remote.Version,
 	}
 	s.refs[it.Path] = ref(it.Target.Kind, it.ID, it.remote.Slug)
@@ -586,10 +695,17 @@ func matches(paths []string, p string) bool {
 
 // Check validates every local file offline, without contacting Canvas:
 // headers, Markdown rendering, quiz compilation, and that modules refer to
-// files that exist. It returns one error per problem.
+// files that exist. It returns one error per problem, and warns about
+// content a module's directory holds but the module does not list, and
+// about files there whose names give no kind.
 func (s *Syncer) Check() []error {
+	files, err := s.Files()
+	if err != nil {
+		return []error{err}
+	}
 	var problems []error
 	linkable := map[string]bool{} // files a module item can be
+	content := map[string]bool{}  // every content file
 	moduleSet := map[string]bool{}
 	type moduleFile struct {
 		path string
@@ -598,16 +714,12 @@ func (s *Syncer) Check() []error {
 	var moduleFiles []moduleFile
 	for _, t := range s.Targets {
 		spec := t.Kind.Spec()
-		files, err := s.localFiles(t)
-		if err != nil {
-			problems = append(problems, err)
-			continue
-		}
-		ignored, _ := s.ignored(files)
-		for _, p := range files {
+		ignored, _ := s.ignored(files[spec.Key])
+		for _, p := range files[spec.Key] {
 			if ignored[p] {
 				continue
 			}
+			content[p] = true
 			data, err := s.load(p, t.Kind)
 			if err == nil {
 				_, err = t.Kind.Check(data)
@@ -625,21 +737,60 @@ func (s *Syncer) Check() []error {
 			}
 		}
 	}
+	listed := map[string]bool{}
 	for _, m := range moduleFiles {
-		content, prereqs, err := modules.References(m.data)
+		refs, prereqs, err := modules.References(m.data)
 		if err != nil {
 			continue // reported above
 		}
-		for _, c := range content {
+		for _, c := range refs {
+			listed[c] = true
 			if !linkable[c] {
 				problems = append(problems, fmt.Errorf("%s: item %s is not a synced file that a module can list", m.path, c))
 			}
 		}
 		for _, p := range prereqs {
 			if !moduleSet[p] {
-				problems = append(problems, fmt.Errorf("%s: prerequisite %s is not a module file", m.path, p))
+				problems = append(problems, fmt.Errorf("%s: prerequisite %s is not a module", m.path, p))
+			}
+		}
+	}
+	for _, m := range moduleFiles {
+		d := dir(m.path)
+		entries, _ := os.ReadDir(s.abs(d))
+		for _, e := range entries {
+			p := path.Join(d, e.Name())
+			switch {
+			case e.IsDir() || p == m.path || listed[p]:
+			case content[p]:
+				s.warn("%s is in %s/ but its module.yml does not list it", p, d)
+			case slices.Contains([]string{".md", ".html", ".yml", ".yaml"}, path.Ext(p)):
+				s.warn("%s is not synced: its name gives no kind (name it like intro.page.md or lab.assignment.md)", p)
 			}
 		}
 	}
 	return problems
+}
+
+// Rebase records every tracked file that differs from Canvas as in sync
+// with it, for after a migration that rewrote files without changing what
+// they say. It returns the paths it rebased.
+func (s *Syncer) Rebase(ctx context.Context) ([]string, error) {
+	items, err := s.status(ctx, nil)
+	if err != nil {
+		return nil, err
+	}
+	var rebased []string
+	for _, it := range items {
+		switch it.Change {
+		case LocalModified, RemoteModified, Conflict:
+			e := s.state.Entries[it.Path]
+			e.Hash, e.Version = kind.Hash(it.local), it.remote.Version
+			rebased = append(rebased, it.Path)
+		}
+	}
+	if s.DryRun {
+		return rebased, nil
+	}
+	return rebased, s.saveState()
 }

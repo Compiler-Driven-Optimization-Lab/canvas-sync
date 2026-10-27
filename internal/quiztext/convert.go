@@ -19,7 +19,7 @@ import (
 func Convert(f newquiz.File) ([]byte, error) {
 	var b strings.Builder
 	front := map[string]any{"title": f.Title, "published": f.Published, "points_possible": f.PointsPossible}
-	for k, v := range map[string]string{"grading_type": f.GradingType, "assignment_group_id": f.AssignmentGroupID, "due_at": f.DueAt, "unlock_at": f.UnlockAt, "lock_at": f.LockAt} {
+	for k, v := range map[string]string{"grading_type": f.GradingType, "group": f.Group, "due_at": f.DueAt, "unlock_at": f.UnlockAt, "lock_at": f.LockAt} {
 		if v != "" {
 			front[k] = v
 		}

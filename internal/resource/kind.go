@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"cdol-infra-canvas/internal/canvas"
+	"cdol-infra-canvas/internal/grading"
 	"cdol-infra-canvas/internal/kind"
 )
 
@@ -21,8 +22,12 @@ const (
 	String FieldType = iota
 	Bool
 	Number
-	List // comma-separated in the header, a JSON array in the API
+	List  // comma-separated in the header, a JSON array in the API
+	Group // an assignment group's name in the header, its ID in the API
 )
+
+// groupName is a Group field's value before it is resolved to an ID.
+type groupName string
 
 // Field maps one header key to a Canvas API field. A dotted API name
 // ("assignment.due_at") addresses a field of a nested object.
@@ -34,13 +39,13 @@ type Field struct {
 
 // Kind is a type of Canvas content whose local form is an HTML file with a
 // metadata header. These types differ only in field names, so each is
-// described as data rather than code. Dir and Defaults may be overridden per
-// course by course.yml.
+// described as data rather than code. Defaults may be set per course by
+// course.yml.
 type Kind struct {
 	Key        string  // name in course.yml, e.g. "pages"
 	Name       string  // singular name used in messages
 	Collection string  // API collection under /api/v1/courses/:id
-	Dir        string  // default local directory
+	Suffix     string  // file names end in .<suffix>.html or .<suffix>.md
 	ModuleType string  // module item type that links to this kind
 	Wrapper    string  // key wrapping request bodies; empty sends fields at the top level
 	IDField    string  // API field holding the stable numeric ID
@@ -59,13 +64,16 @@ type Kind struct {
 	// Expand, when set, adds data held by other endpoints to objects as
 	// they are listed, fetched or returned from a push.
 	Expand func(ctx context.Context, c *canvas.Client, course string, objs []canvas.Object) error
+
+	// Groups resolves Group fields; course.Config shares one between kinds.
+	Groups *grading.Groups
 }
 
 var Page = Kind{
 	Key:          "pages",
 	Name:         "page",
 	Collection:   "pages",
-	Dir:          "pages",
+	Suffix:       "page",
 	ModuleType:   "Page",
 	Wrapper:      "wiki_page",
 	IDField:      "page_id",
@@ -86,7 +94,7 @@ var Assignment = Kind{
 	Key:          "assignments",
 	Name:         "assignment",
 	Collection:   "assignments",
-	Dir:          "assignments",
+	Suffix:       "assignment",
 	ModuleType:   "Assignment",
 	Wrapper:      "assignment",
 	IDField:      "id",
@@ -97,6 +105,7 @@ var Assignment = Kind{
 		{"published", "published", Bool},
 		{"points_possible", "points_possible", Number},
 		{"grading_type", "grading_type", String},
+		{"group", "assignment_group_id", Group},
 		{"submission_types", "submission_types", List},
 		{"due_at", "due_at", String},
 		{"unlock_at", "unlock_at", String},
@@ -119,7 +128,7 @@ var Discussion = Kind{
 	Key:        "discussions",
 	Name:       "discussion",
 	Collection: "discussion_topics",
-	Dir:        "discussions",
+	Suffix:     "discussion",
 	ModuleType: "Discussion",
 	IDField:    "id",
 	BodyField:  "message",
@@ -133,6 +142,7 @@ var Discussion = Kind{
 		{"delayed_post_at", "delayed_post_at", String},
 		{"lock_at", "lock_at", String},
 		{"points_possible", "assignment.points_possible", Number},
+		{"group", "assignment.assignment_group_id", Group},
 		{"due_at", "assignment.due_at", String},
 	},
 	Expand: attachAssignments,
@@ -174,7 +184,7 @@ var ClassicQuiz = Kind{
 	Key:        "classic_quizzes",
 	Name:       "classic quiz",
 	Collection: "quizzes",
-	Dir:        "classic-quizzes",
+	Suffix:     "classic-quiz",
 	ModuleType: "Quiz",
 	Wrapper:    "quiz",
 	IDField:    "id",
@@ -186,6 +196,7 @@ var ClassicQuiz = Kind{
 		{"time_limit", "time_limit", Number},
 		{"allowed_attempts", "allowed_attempts", Number},
 		{"shuffle_answers", "shuffle_answers", Bool},
+		{"group", "assignment_group_id", Group},
 		{"due_at", "due_at", String},
 		{"unlock_at", "unlock_at", String},
 		{"lock_at", "lock_at", String},
@@ -193,7 +204,7 @@ var ClassicQuiz = Kind{
 }
 
 func (k Kind) Spec() kind.Spec {
-	return kind.Spec{Key: k.Key, Name: k.Name, Dir: k.Dir, Ext: ".html", Markdown: true, ModuleType: k.ModuleType}
+	return kind.Spec{Key: k.Key, Name: k.Name, Suffix: k.Suffix, Ext: ".html", Markdown: true, ModuleType: k.ModuleType}
 }
 
 func (k Kind) List(ctx context.Context, c *canvas.Client, course string) ([]kind.Remote, error) {
@@ -214,11 +225,58 @@ func (k Kind) List(ctx context.Context, c *canvas.Client, course string) ([]kind
 	return out, nil
 }
 
+// expand runs Expand and replaces group IDs with their names.
 func (k Kind) expand(ctx context.Context, c *canvas.Client, course string, objs ...canvas.Object) error {
-	if k.Expand == nil {
-		return nil
+	if k.Expand != nil {
+		if err := k.Expand(ctx, c, course, objs); err != nil {
+			return err
+		}
 	}
-	return k.Expand(ctx, c, course, objs)
+	for _, f := range k.Fields {
+		if f.Type != Group {
+			continue
+		}
+		for _, o := range objs {
+			id := getPath(o, f.API)
+			if id == nil {
+				continue
+			}
+			name, err := k.groups().Name(ctx, c, course, fmt.Sprint(id))
+			if err != nil {
+				return err
+			}
+			setPath(o, f.API, name)
+		}
+	}
+	return nil
+}
+
+func (k Kind) groups() *grading.Groups {
+	if k.Groups == nil {
+		return &grading.Groups{}
+	}
+	return k.Groups
+}
+
+// resolveGroups replaces group names in a request body with their IDs.
+func (k Kind) resolveGroups(ctx context.Context, c *canvas.Client, course string, body map[string]any) error {
+	obj := body
+	if k.Wrapper != "" {
+		obj, _ = body[k.Wrapper].(map[string]any)
+	}
+	groups := k.groups()
+	for _, f := range k.Fields {
+		name, ok := getPath(obj, f.API).(groupName)
+		if f.Type != Group || !ok {
+			continue
+		}
+		id, err := groups.ID(ctx, c, course, string(name))
+		if err != nil {
+			return err
+		}
+		setPath(obj, f.API, json.Number(id))
+	}
+	return nil
 }
 
 func (k Kind) Fetch(ctx context.Context, c *canvas.Client, course, id string) ([]byte, error) {
@@ -239,6 +297,9 @@ func (k Kind) Push(ctx context.Context, c *canvas.Client, course, id string, dat
 	}
 	body, err := k.Payload(doc)
 	if err != nil {
+		return kind.Pushed{}, err
+	}
+	if err := k.resolveGroups(ctx, c, course, body); err != nil {
 		return kind.Pushed{}, err
 	}
 	var obj canvas.Object
@@ -311,6 +372,13 @@ func (k Kind) Check(data []byte) (string, error) {
 	}
 	if _, err := k.Payload(doc); err != nil {
 		return "", err
+	}
+	for _, f := range k.Fields {
+		if v, ok := doc.Get(f.Key); ok && f.Type == Group && v != "" {
+			if err := k.Groups.Known(v); err != nil {
+				return "", err
+			}
+		}
 	}
 	title, _ := doc.Get(k.Fields[0].Key)
 	return title, nil
@@ -462,6 +530,8 @@ func (f Field) encode(v string) (any, error) {
 			parts[i] = strings.TrimSpace(parts[i])
 		}
 		return parts, nil
+	case Group:
+		return groupName(v), nil
 	default:
 		return v, nil
 	}

@@ -21,7 +21,7 @@ func (a *app) quizCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "quiz",
 		Short: "Build, convert, check and export text quizzes",
-		Long: `Work with text quizzes: New Quizzes written as quizzes/name.md in the
+		Long: `Work with text quizzes: New Quizzes written as name.quiz.md in the
 plain-text format of text2qti (https://github.com/gpoore/text2qti), with
 canvas-sync's extensions for fill in multiple blanks, formula questions and
 more. status, pull and push handle text quizzes like any other file; these
@@ -42,8 +42,8 @@ func (a *app) quizBuildCmd() *cobra.Command {
 		Long: `Compile a text quiz and print the New Quizzes file it stands for: the
 quiz's settings and its items as the API describes them, without item IDs,
 which push matches to the quiz in Canvas.`,
-		Example: `  canvas-sync quiz build quizzes/quiz-1.md
-  canvas-sync quiz build -o /tmp/quiz-1.yml quizzes/quiz-1.md`,
+		Example: `  canvas-sync quiz build modules/week-1/quiz-1.quiz.md
+  canvas-sync quiz build -o /tmp/quiz-1.quiz.yml modules/week-1/quiz-1.quiz.md`,
 		Args: args(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			r, err := a.quizRenderer()
@@ -77,11 +77,11 @@ taken from the question text, and questions the text format cannot
 express (and item-bank entries) become ` + "```item" + ` blocks, so nothing is lost.
 The result is checked to compile.
 
-With --write, quizzes/name.md replaces quizzes/name.yml and the quiz's sync
+With --write, name.quiz.md replaces name.quiz.yml and the quiz's sync
 state moves with it, so the next push updates the same quiz in Canvas. That
 first push rewrites each item's HTML once.`,
-		Example: `  canvas-sync quiz convert quizzes/quiz-1.yml
-  canvas-sync quiz convert --write quizzes/*.yml`,
+		Example: `  canvas-sync quiz convert modules/week-1/quiz-1.quiz.yml
+  canvas-sync quiz convert --write modules/*/*.quiz.yml`,
 		Args: args(cobra.MinimumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if out != "" && (inPlace || len(args) > 1) {
@@ -133,8 +133,8 @@ func (a *app) quizCheckCmd() *cobra.Command {
 		Long: `Parse and compile text quizzes, reporting the first error in each. With
 --text2qti, also report every use of syntax that text2qti itself does not
 read, so that the quiz can be exported for other tools.`,
-		Example: `  canvas-sync quiz check quizzes/*.md
-  canvas-sync quiz check --text2qti quizzes/quiz-1.md`,
+		Example: `  canvas-sync quiz check modules/*/*.quiz.md
+  canvas-sync quiz check --text2qti modules/week-1/quiz-1.quiz.md`,
 		Args: args(cobra.MinimumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			r, err := a.quizRenderer()
@@ -175,7 +175,7 @@ func (a *app) quizExportCmd() *cobra.Command {
 		Long: `Print a text quiz in plain text2qti syntax, turning front matter into
 Quiz title: and Quiz description: lines, for building QTI packages with
 text2qti. Fails, listing them, if the quiz uses canvas-sync's extensions.`,
-		Example: `  canvas-sync quiz export quizzes/quiz-1.md -o quiz-1.txt && text2qti quiz-1.txt`,
+		Example: `  canvas-sync quiz export modules/week-1/quiz-1.quiz.md -o quiz-1.txt && text2qti quiz-1.txt`,
 		Args:    args(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			src, err := os.ReadFile(args[0])
@@ -228,11 +228,16 @@ func (a *app) replaceQuiz(cmd *cobra.Command, file string, text []byte) error {
 	if err := os.WriteFile(md, text, 0o644); err != nil {
 		return err
 	}
-	if err := a.relink(cmd, file, md); err != nil {
+	paths, err := a.relPaths([]string{file, md})
+	if err != nil {
+		return err
+	}
+	if err := a.relink(cmd, map[string]string{paths[0]: paths[1]}); err != nil {
 		return err
 	}
 	if err := os.Remove(file); err != nil {
 		return err
 	}
+	fmt.Fprintf(cmd.ErrOrStderr(), "converted %s to %s\n", file, md)
 	return nil
 }

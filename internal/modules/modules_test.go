@@ -146,15 +146,11 @@ func TestModuleRoundTrip(t *testing.T) {
 position: 1
 published: true
 items:
-  - id: "11"
-    content: pages/syllabus.html
-  - id: "12"
-    content: assignments/lab.html
-  - id: "13"
-    header: Readings
+  - pages/syllabus.html
+  - assignments/lab.html
+  - header: Readings
     published: true
-  - id: "14"
-    url: https://example.com
+  - url: https://example.com
     title: Slides
     indent: 1
     published: true
@@ -176,15 +172,12 @@ items:
 	edited := `name: Week 1
 published: true
 items:
-  - id: "13"
-    header: Readings
+  - header: Readings
     published: true
-  - id: "11"
-    content: pages/syllabus.html
-  - id: "12"
-    content: assignments/lab.html
+  - pages/syllabus.html
+  - content: assignments/lab.html
     indent: 1
-  - content: pages/new.html
+  - pages/new.html
 `
 	res, err := k.Push(ctx, c, "1", "5", []byte(edited))
 	if err != nil {
@@ -203,8 +196,8 @@ items:
 	if strings.Join(order, ",") != "13,11,12,101" {
 		t.Errorf("order = %v", order)
 	}
-	if !strings.Contains(string(res.Data), "  - id: \"101\"\n    content: pages/new.html\n") {
-		t.Errorf("pushed file lacks the new item's ID:\n%s", res.Data)
+	if res.Data != nil {
+		t.Errorf("push rewrote the module file:\n%s", res.Data)
 	}
 	remotes, _ := k.List(ctx, c, "1")
 	if remotes[0].Version != res.Version {
@@ -242,5 +235,81 @@ func TestParseRejects(t *testing.T) {
 	}
 	if _, err := parse([]byte("name: W\nitems:\n  - type: File\n    content_id: \"9\"\n    title: notes.pdf\n")); err != nil {
 		t.Error(err)
+	}
+}
+
+func TestEditedHeaderKeepsItsItem(t *testing.T) {
+	ctx := context.Background()
+	fake, c, k := setup(t)
+	src := "name: Week 1\npublished: true\nitems:\n  - pages/syllabus.html\n  - assignments/lab.html\n  - header: Reading list\n    published: true\n  - url: https://example.org\n    title: Slides\n    indent: 1\n    published: true\n"
+	if _, err := k.Push(ctx, c, "1", "5", []byte(src)); err != nil {
+		t.Fatal(err)
+	}
+	got := fmt.Sprint(fake.writes)
+	if strings.Contains(got, "POST") || strings.Contains(got, "DELETE") {
+		t.Errorf("editing a header and a link replaced items: %v", got)
+	}
+	if fake.items["5"][2]["title"] != "Reading list" || fake.items["5"][3]["external_url"] != "https://example.org" {
+		t.Errorf("items = %v", fake.items["5"])
+	}
+}
+
+func TestRelocate(t *testing.T) {
+	src := `name: Week 2
+# the module's prerequisites
+prerequisites: [../week-1, "123"]
+items:
+  - intro.page.md       # first
+  - content: ../week-1/lab.assignment.md
+    indent: 1
+  - /unfiled/glossary.page.html
+  - header: Readings
+`
+	repo, err := Relocate([]byte(src), "modules/week-2", "", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	content, prereqs, err := References(repo)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(content) != "[modules/week-2/intro.page.md modules/week-1/lab.assignment.md unfiled/glossary.page.html]" ||
+		fmt.Sprint(prereqs) != "[modules/week-1/module.yml]" {
+		t.Errorf("references = %v, %v", content, prereqs)
+	}
+	back, err := Relocate(repo, "", "modules/week-2", nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(back), "- intro.page.md # first") || !strings.Contains(string(back), "# the module's prerequisites") ||
+		!strings.Contains(string(back), "prerequisites: [../week-1, \"123\"]") || !strings.Contains(string(back), "- /unfiled/glossary.page.html") {
+		t.Errorf("round trip lost references or comments:\n%s", back)
+	}
+
+	// Moving the module and the lab rewrites both references.
+	moved, err := Relocate([]byte(src), "modules/week-2", "modules/caches", func(p string) string {
+		return strings.Replace(p, "week-1/lab", "week-1/lab-1", 1)
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(moved), "content: ../week-1/lab-1.assignment.md") {
+		t.Errorf("moved:\n%s", moved)
+	}
+	if _, err := Relocate([]byte("name: W\nitems:\n  - ../../../x.page.md\n"), "modules/w", "", nil); err == nil {
+		t.Error("a reference outside the repository was accepted")
+	}
+}
+
+func TestAppend(t *testing.T) {
+	for src, want := range map[string]string{
+		"name: W\nitems:\n  - a.page.md\n": "items:\n  - a.page.md\n  - b.page.md\n",
+		"name: W\nitems:\n":                "items:\n  - b.page.md\n",
+		"name: W\n":                        "items:\n  - b.page.md\n",
+	} {
+		out, err := Append([]byte(src), "b.page.md")
+		if err != nil || !strings.HasSuffix(string(out), want) {
+			t.Errorf("Append(%q) = %q, %v", src, out, err)
+		}
 	}
 }

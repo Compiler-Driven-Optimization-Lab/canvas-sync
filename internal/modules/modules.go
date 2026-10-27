@@ -1,14 +1,17 @@
-// Package modules syncs course modules as one YAML file per module.
+// Package modules syncs course modules, each as a module.yml file in a
+// directory that also holds the module's content.
 //
-// Module items refer to synced content by the path of its file
-// ("content: pages/syllabus.html"), which the syncer's index resolves to the
-// Canvas object, so a module can list a page that is created in the same
-// push. Content that is not synced, files and external tools are written
-// with their Canvas type and ID instead.
+// Module items refer to synced content by the path of its file, relative to
+// the module's directory ("intro.page.md", "../week-1/lab.assignment.md",
+// or "/unfiled/glossary.page.html" from the repository root), which the
+// syncer's index resolves to the Canvas object, so a module can list a page
+// that is created in the same push. Content that is not synced, files and
+// external tools are written with their Canvas type and ID instead.
 //
-// Like a quiz file, a module file mirrors the module: push makes Canvas's
-// items match it, matching them by id, and rewrites the file with the IDs
-// Canvas assigns to new items.
+// The items' order in the file is their order in Canvas. Push makes
+// Canvas's items match the file, matching each item to an existing one by
+// what it links to, so module.yml holds no Canvas IDs and is never
+// rewritten by push.
 package modules
 
 import (
@@ -21,7 +24,6 @@ import (
 	"reflect"
 	"slices"
 	"strconv"
-	"strings"
 
 	"go.yaml.in/yaml/v3"
 
@@ -29,22 +31,25 @@ import (
 	"cdol-infra-canvas/internal/kind"
 )
 
-type File struct {
+// File is the name of a module's file in its directory.
+const File = "module.yml"
+
+type Module struct {
 	Name                      string `yaml:"name"`
 	Position                  int    `yaml:"position,omitempty"`
 	Published                 bool   `yaml:"published"`
 	UnlockAt                  string `yaml:"unlock_at,omitempty"`
 	RequireSequentialProgress bool   `yaml:"require_sequential_progress,omitempty"`
-	// Prerequisites are module files, or Canvas module IDs for modules that
-	// are not synced. Canvas requires them to come earlier in the course.
+	// Prerequisites are module directories, or Canvas module IDs for
+	// modules that are not synced. Canvas requires them to come earlier in
+	// the course.
 	Prerequisites []string `yaml:"prerequisites,omitempty"`
 	Items         []Item   `yaml:"items"`
 }
 
 // Item is one module item. Exactly one of Content, Header, URL or Type
-// says what it is.
+// says what it is. An item that is only content may be written as its path.
 type Item struct {
-	ID         string      `yaml:"id,omitempty"`
 	Content    string      `yaml:"content,omitempty"` // path of a synced file
 	Header     string      `yaml:"header,omitempty"`  // a text header
 	URL        string      `yaml:"url,omitempty"`     // an external link, or an ExternalTool's launch URL
@@ -56,6 +61,23 @@ type Item struct {
 	NewTab     bool        `yaml:"new_tab,omitempty"`
 	Published  *bool       `yaml:"published,omitempty"` // for headers and links; content has its own
 	Completion *Completion `yaml:"completion,omitempty"`
+}
+
+func (it *Item) UnmarshalYAML(n *yaml.Node) error {
+	if n.Kind == yaml.ScalarNode {
+		it.Content = n.Value
+		return nil
+	}
+	type plain Item
+	return n.Decode((*plain)(it))
+}
+
+func (it Item) MarshalYAML() (any, error) {
+	if (it == Item{Content: it.Content}) {
+		return it.Content, nil
+	}
+	type plain Item
+	return plain(it), nil
 }
 
 type Completion struct {
@@ -98,7 +120,7 @@ func (k *Kind) Link(idx kind.Index) {
 }
 
 func (k *Kind) Spec() kind.Spec {
-	return kind.Spec{Key: "modules", Name: "module", Dir: "modules", Ext: ".yml"}
+	return kind.Spec{Key: "modules", Name: "module", Suffix: "module", FileName: File, Ext: ".yml", Authored: true}
 }
 
 func (k *Kind) List(ctx context.Context, c *canvas.Client, course string) ([]kind.Remote, error) {
@@ -127,7 +149,13 @@ func remote(m canvas.Object, items []canvas.Object) kind.Remote {
 		"prerequisite_module_ids": m["prerequisite_module_ids"], "items": apiItems(items),
 	}
 	data, _ := json.Marshal(v)
-	return kind.Remote{ID: str(m["id"]), Title: name, Slug: kind.Slugify(name), Version: kind.Hash(data)}
+	r := kind.Remote{ID: str(m["id"]), Title: name, Slug: kind.Slugify(name), Version: kind.Hash(data)}
+	for _, a := range apiItems(items) {
+		if a.Type != "SubHeader" && a.Type != "ExternalUrl" {
+			r.Contains = append(r.Contains, kind.Ref{ModuleType: a.Type, ID: a.ContentID, Slug: a.PageURL})
+		}
+	}
+	return r
 }
 
 func (k *Kind) Fetch(ctx context.Context, c *canvas.Client, course, id string) ([]byte, error) {
@@ -144,7 +172,7 @@ func (k *Kind) fetch(ctx context.Context, c *canvas.Client, course, id string) (
 	if err != nil {
 		return kind.Remote{}, nil, err
 	}
-	f := File{
+	f := Module{
 		Name:                      str(m["name"]),
 		Position:                  int(num(m["position"])),
 		Published:                 m["published"] == true,
@@ -165,7 +193,7 @@ func (k *Kind) fetch(ctx context.Context, c *canvas.Client, course, id string) (
 // local converts an API item to its file form, referring to synced content
 // by path where the index knows it.
 func (k *Kind) local(a apiItem) Item {
-	it := Item{ID: a.ID, Indent: a.Indent, Completion: a.Completion}
+	it := Item{Indent: a.Indent, Completion: a.Completion}
 	switch a.Type {
 	case "SubHeader":
 		it.Header, it.Published = a.Title, a.Published
@@ -211,7 +239,7 @@ func (k *Kind) pathOr(fallback string, match func(kind.Ref) bool) string {
 
 // resolve converts a file item to its API form.
 func (k *Kind) resolve(it Item) (apiItem, error) {
-	a := apiItem{ID: it.ID, Indent: it.Indent, Completion: it.Completion}
+	a := apiItem{Indent: it.Indent, Completion: it.Completion}
 	switch {
 	case it.Content != "":
 		r, ok := k.ref(it.Content)
@@ -261,7 +289,7 @@ func (k *Kind) Push(ctx context.Context, c *canvas.Client, course, id string, da
 	}
 	prereqs := []string{}
 	for _, p := range f.Prerequisites {
-		if !strings.Contains(p, "/") {
+		if isID(p) {
 			prereqs = append(prereqs, p)
 			continue
 		}
@@ -309,34 +337,47 @@ func (k *Kind) Push(ctx context.Context, c *canvas.Client, course, id string, da
 	if err := syncItems(ctx, c, modulesPath(course, id)+"/items", items); err != nil {
 		return kind.Pushed{Remote: kind.Remote{ID: id}}, err
 	}
-	r, rendered, err := k.fetch(ctx, c, course, id)
+	r, _, err := k.fetch(ctx, c, course, id)
 	if err != nil {
 		return kind.Pushed{Remote: kind.Remote{ID: id}}, err
 	}
-	return kind.Pushed{Remote: r, Data: rendered, Warnings: warnings}, nil
+	return kind.Pushed{Remote: r, Warnings: warnings}, nil
 }
 
-// syncItems makes a module's items match local, matching them by ID. An item
-// whose target changed is replaced, since Canvas cannot retarget one.
+// syncItems makes a module's items match local. Each local item reuses an
+// unused Canvas item with the same target, preferring one that also has the
+// same title and URL, so that editing a header or a link updates its item.
+// Other items are created, and Canvas items left over are deleted.
 func syncItems(ctx context.Context, c *canvas.Client, itemsPath string, local []apiItem) error {
 	objs, err := c.List(ctx, itemsPath)
 	if err != nil {
 		return err
 	}
-	remote := map[string]apiItem{}
-	for _, a := range apiItems(objs) {
-		remote[a.ID] = a
+	remote := apiItems(objs)
+	match := make([]int, len(local))
+	used := make([]bool, len(remote))
+	for i := range match {
+		match[i] = -1
+	}
+	for _, exact := range []bool{true, false} {
+		for i, a := range local {
+			if match[i] >= 0 {
+				continue
+			}
+			for j, r := range remote {
+				if !used[j] && sameTarget(a, r) && (!exact || a.Title == r.Title && a.ExternalURL == r.ExternalURL) {
+					match[i], used[j] = j, true
+					break
+				}
+			}
+		}
 	}
 
 	var order []string
-	keep := map[string]bool{}
 	for i, a := range local {
-		r, ok := remote[a.ID]
-		if a.ID != "" && !ok {
-			return fmt.Errorf("item %d: id %s is not in the module in Canvas; remove the id to create it", i+1, a.ID)
-		}
-		if ok && sameTarget(a, r) {
-			keep[a.ID] = true
+		if match[i] >= 0 {
+			r := remote[match[i]]
+			a.ID = r.ID
 			order = append(order, a.ID)
 			if !reflect.DeepEqual(a, r) {
 				if _, err := c.Put(ctx, itemsPath+"/"+url.PathEscape(a.ID), map[string]any{"module_item": update(a)}); err != nil {
@@ -359,10 +400,10 @@ func syncItems(ctx context.Context, c *canvas.Client, itemsPath string, local []
 			}
 		}
 	}
-	for id := range remote {
-		if !keep[id] {
-			if err := c.Delete(ctx, itemsPath+"/"+url.PathEscape(id)); err != nil {
-				return fmt.Errorf("deleting item %s: %w", id, err)
+	for j, r := range remote {
+		if !used[j] {
+			if err := c.Delete(ctx, itemsPath+"/"+url.PathEscape(r.ID)); err != nil {
+				return fmt.Errorf("deleting item %s: %w", r.ID, err)
 			}
 		}
 	}
@@ -483,8 +524,8 @@ func (k *Kind) Check(data []byte) (string, error) {
 	return f.Name, nil
 }
 
-func parse(data []byte) (File, error) {
-	var f File
+func parse(data []byte) (Module, error) {
+	var f Module
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(&f); err != nil {
@@ -510,7 +551,7 @@ func parse(data []byte) (File, error) {
 	return f, nil
 }
 
-func render(f File) ([]byte, error) {
+func render(f Module) ([]byte, error) {
 	var b bytes.Buffer
 	enc := yaml.NewEncoder(&b)
 	enc.SetIndent(2)
@@ -556,8 +597,15 @@ func num(v any) float64 {
 	return 0
 }
 
-// References returns the synced files a module file refers to: its items'
-// content and its prerequisites given as module files.
+// isID reports whether a prerequisite is a Canvas module ID rather than a
+// module directory.
+func isID(p string) bool {
+	_, err := strconv.ParseUint(p, 10, 64)
+	return err == nil
+}
+
+// References returns the synced files a module file with repository paths
+// refers to: its items' content and its prerequisites' module files.
 func References(data []byte) (content, prerequisites []string, err error) {
 	f, err := parse(data)
 	if err != nil {
@@ -569,7 +617,7 @@ func References(data []byte) (content, prerequisites []string, err error) {
 		}
 	}
 	for _, p := range f.Prerequisites {
-		if strings.Contains(p, "/") {
+		if !isID(p) {
 			prerequisites = append(prerequisites, p)
 		}
 	}

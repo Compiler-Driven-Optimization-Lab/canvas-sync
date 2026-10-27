@@ -7,13 +7,13 @@ import (
 	"fmt"
 	"net/url"
 	"os"
-	"path"
 	"sort"
 	"strconv"
 	"strings"
 
 	"go.yaml.in/yaml/v3"
 
+	"cdol-infra-canvas/internal/grading"
 	"cdol-infra-canvas/internal/kind"
 	"cdol-infra-canvas/internal/modules"
 	"cdol-infra-canvas/internal/quiztext"
@@ -31,8 +31,11 @@ type Config struct {
 	} `yaml:"canvas"`
 
 	// Content selects which kinds to sync, keyed by kind (see Kinds). When
-	// empty, every kind is synced from its default directory.
+	// empty, every kind is synced.
 	Content map[string]Content `yaml:"content"`
+
+	// Grading lists the assignment groups that content refers to by name.
+	Grading grading.Config `yaml:"grading"`
 
 	Render render.Config `yaml:"render"`
 
@@ -41,9 +44,13 @@ type Config struct {
 	Vars map[string]any `yaml:"-"`
 	// RawVars keeps vars as written, see resource.Plain.
 	RawVars yaml.Node `yaml:"vars"`
+
+	groups *grading.Groups
 }
 
 type Content struct {
+	// Dir is no longer used: content lives in module directories, named by
+	// kind (see kind.Spec). It is kept to explain that.
 	Dir string `yaml:"dir"`
 	// Mode is "sync" (the default) or "pull", which keeps the files up to
 	// date with Canvas but never pushes them.
@@ -62,37 +69,60 @@ func Load(file string) (*Config, error) {
 	if err != nil {
 		return nil, err
 	}
+	c, err := Parse(data)
+	if err != nil {
+		return nil, fmt.Errorf("%s: %w", file, err)
+	}
+	return c, nil
+}
+
+// Parse reads and validates a course.yml.
+func Parse(data []byte) (*Config, error) {
 	var c Config
 	dec := yaml.NewDecoder(bytes.NewReader(data))
 	dec.KnownFields(true)
 	if err := dec.Decode(&c); err != nil {
-		return nil, fmt.Errorf("%s: %w", file, err)
+		return nil, err
 	}
 	if c.Canvas.BaseURL == "" || c.Canvas.CourseID == "" {
-		return nil, fmt.Errorf("%s: canvas.base_url and canvas.course_id are required", file)
+		return nil, errors.New("canvas.base_url and canvas.course_id are required")
 	}
 	if !c.RawVars.IsZero() {
 		vars, err := resource.Plain(&c.RawVars)
 		if err != nil {
-			return nil, fmt.Errorf("%s: vars: %w", file, err)
+			return nil, fmt.Errorf("vars: %w", err)
 		}
 		if c.Vars, _ = vars.(map[string]any); c.Vars == nil && vars != nil {
-			return nil, fmt.Errorf("%s: vars must be a mapping", file)
+			return nil, errors.New("vars must be a mapping")
 		}
 	}
+	if err := c.Grading.Validate(); err != nil {
+		return nil, err
+	}
 	if _, err := c.Targets(); err != nil {
-		return nil, fmt.Errorf("%s: %w", file, err)
+		return nil, err
 	}
 	if err := c.Render.Validate(); err != nil {
-		return nil, fmt.Errorf("%s: %w", file, err)
+		return nil, err
 	}
 	return &c, nil
+}
+
+// Groups returns the course's assignment group resolver, shared by every
+// kind with a group field.
+func (c *Config) Groups() *grading.Groups {
+	if c.groups == nil {
+		c.groups = &grading.Groups{}
+		for _, g := range c.Grading.Groups {
+			c.groups.Names = append(c.groups.Names, g.Name)
+		}
+	}
+	return c.groups
 }
 
 // Targets returns the kinds this course syncs, with its overrides applied.
 func (c *Config) Targets() ([]kind.Target, error) {
 	known := map[string]bool{}
-	dirs := map[string]string{}
 	var targets []kind.Target
 	for _, k := range Kinds() {
 		spec := k.Spec()
@@ -101,18 +131,17 @@ func (c *Config) Targets() ([]kind.Target, error) {
 		if len(c.Content) > 0 && !ok {
 			continue
 		}
-		t := kind.Target{Kind: k, Dir: spec.Dir}
 		if content.Dir != "" {
-			dir := path.Clean(content.Dir)
-			if path.IsAbs(dir) || dir == ".." || strings.HasPrefix(dir, "../") {
-				return nil, fmt.Errorf("content.%s.dir must stay inside the course repository", spec.Key)
-			}
-			t.Dir = dir
+			return nil, fmt.Errorf("content.%s.dir: content now lives in module directories, its kind given by its file name (name.%s%s); remove dir, and run canvas-sync reorganize to move existing files", spec.Key, spec.Suffix, spec.Ext)
 		}
-		if other, ok := dirs[t.Dir]; ok {
-			return nil, fmt.Errorf("content.%s and content.%s both use %s/", other, spec.Key, t.Dir)
+		switch gk := k.(type) {
+		case resource.Kind:
+			gk.Groups = c.Groups()
+			k = gk
+		case quiztext.Kind:
+			gk.Kind.Groups = c.Groups()
 		}
-		dirs[t.Dir] = spec.Key
+		t := kind.Target{Kind: k}
 		switch content.Mode {
 		case "", "sync":
 		case "pull":
@@ -173,8 +202,9 @@ func ParseURL(raw string) (baseURL, courseID string, err error) {
 	return "", "", fmt.Errorf("%q does not contain /courses/<id>", raw)
 }
 
-// Template renders a commented course.yml. name may be empty.
-func Template(baseURL, courseID, name string) []byte {
+// Template renders a commented course.yml. name may be empty, and so may
+// groups, the course's assignment groups.
+func Template(baseURL, courseID, name string, g grading.Config) []byte {
 	var b strings.Builder
 	if name != "" {
 		fmt.Fprintf(&b, "# %s\n", name)
@@ -183,19 +213,48 @@ func Template(baseURL, courseID, name string) []byte {
   base_url: %s
   course_id: %s
 
-# Content types to sync. Remove an entry to stop syncing that type. Each
-# takes a local dir, a mode (sync, or pull to never push), and for HTML
-# types optional header defaults:
+# Content lives in module directories, each holding a module.yml that lists
+# its items in order, and files named by kind:
 #
+#   modules/week-1/module.yml
+#   modules/week-1/overview.page.md       (or .page.html)
+#   modules/week-1/lab-1.assignment.md
+#   modules/week-1/check-in.discussion.md
+#   modules/week-1/caches.quiz.md         (or .quiz.yml)
+#   unfiled/syllabus.page.md              content in no module
+#
+# Every kind is synced. To sync only some, or to set a mode (sync, or pull
+# to never push) or header defaults, list them:
+#
+# content:
+#   pages: {}
 #   assignments:
-#     dir: assignments
 #     defaults:
 #       published: false
-content:
+#   modules:
+#     mode: pull
 `, baseURL, courseID)
-	for _, k := range Kinds() {
-		spec := k.Spec()
-		fmt.Fprintf(&b, "  %s:\n    dir: %s\n", spec.Key, spec.Dir)
+	b.WriteString(`
+# The gradebook's assignment groups, in order, which assignments, graded
+# discussions and quizzes join with "group: <name>". push creates and
+# updates them, and with --prune deletes empty groups not listed here.
+`)
+	if len(g.Groups) == 0 {
+		b.WriteString(`#
+# grading:
+#   weighted: true          # weight the final grade by group
+#   groups:
+#     - name: Labs
+#       weight: 60
+#     - name: Quizzes
+#       weight: 40
+#       drop_lowest: 1
+`)
+	} else {
+		enc := yaml.NewEncoder(&b)
+		enc.SetIndent(2)
+		enc.Encode(map[string]grading.Config{"grading": g})
+		enc.Close()
 	}
 	b.WriteString(`
 # Course-wide values for layouts and Markdown front matter:
@@ -204,7 +263,7 @@ content:
 #   instructor: Jane Doe
 #   term_end: 2026-12-10T23:59:00-07:00   # due_at: "{{ .Vars.term_end }}"
 
-# Markdown pages (pages/*.md) are rendered to HTML before pushing:
+# Markdown files are rendered to HTML before pushing:
 #
 # render:
 #   layouts: layouts        # layouts/home.html, used with "layout: home"
