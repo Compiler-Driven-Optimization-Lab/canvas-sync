@@ -1,7 +1,6 @@
 package quiztext
 
 import (
-	"fmt"
 	"strings"
 
 	"cdol-infra-canvas/internal/kind"
@@ -40,70 +39,4 @@ func (Kind) CheckInclude(path string, r kind.Renderer) error {
 	}
 	_, err = Build(&Quiz{Title: path, Options: map[string]bool{}, Questions: q.Questions}, r)
 	return err
-}
-
-// Text2qti returns the quiz as text2qti reads it, or an error listing the
-// extensions it uses. Front matter, which text2qti does not read, becomes
-// Quiz title: and Quiz description: lines, and Include: lines the question
-// files they name, read by read.
-func Text2qti(src []byte, read func(path string) ([]byte, error)) ([]byte, error) {
-	q, err := Parse(src)
-	if err != nil {
-		return nil, err
-	}
-	includes := map[int]string{} // line number -> question file
-	for _, question := range q.Questions {
-		if question.Type == Include {
-			includes[question.Line] = question.Path
-		}
-	}
-	if err := Expand(q, read); err != nil {
-		return nil, err
-	}
-	if err := Strict(q); err != nil {
-		return nil, err
-	}
-	lines := strings.Split(strings.ReplaceAll(string(src), "\r\n", "\n"), "\n")
-	for line, p := range includes {
-		clean, _ := questionPath(p) // Expand checked it
-		data, err := read(clean)
-		if err != nil {
-			return nil, err
-		}
-		lines[line-1] = strings.TrimRight(strings.ReplaceAll(string(data), "\r\n", "\n"), "\n")
-	}
-	text := strings.Join(lines, "\n")
-	if q.Front == nil {
-		return []byte(text), nil
-	}
-	_, body, _ := strings.Cut(strings.TrimPrefix(text, "---\n"), "\n---\n")
-	var b strings.Builder
-	if q.Title == "" {
-		if t, _ := q.Front["title"].(string); t != "" {
-			b.WriteString("Quiz title: " + t + "\n")
-		}
-	}
-	if q.Description == "" {
-		if d, _ := q.Front["instructions"].(string); d != "" {
-			writeBlock(&b, "Quiz description:", d)
-		}
-	}
-	b.WriteString(body)
-	return []byte(b.String()), nil
-}
-
-// Strict reports the extensions a quiz uses, other than front matter and
-// Include: lines, which Text2qti removes. Call Expand first, so that the
-// included questions are checked too.
-func Strict(q *Quiz) error {
-	var uses []string
-	for _, e := range q.Extensions {
-		if e.What != "YAML front matter" && e.What != extLabels["include"] {
-			uses = append(uses, fmt.Sprintf("line %d: %s", e.Line, e.What))
-		}
-	}
-	if len(uses) == 0 {
-		return nil
-	}
-	return fmt.Errorf("not text2qti syntax:\n  %s", strings.Join(uses, "\n  "))
 }

@@ -27,9 +27,6 @@ func Expand(q *Quiz, read func(path string) ([]byte, error)) error {
 		if err != nil {
 			return fmt.Errorf("line %d: %w", question.Line, err)
 		}
-		for _, e := range included.Extensions {
-			q.Extensions = append(q.Extensions, Extension{question.Line, fmt.Sprintf("%s (%s, line %d)", e.What, included.Title, e.Line)})
-		}
 		out = append(out, included.Questions...)
 	}
 	q.Questions = out

@@ -85,6 +85,11 @@ Top label: Fastest
 
 func export(t *testing.T, src string) *Package {
 	t.Helper()
+	return exportWith(t, Export, src)
+}
+
+func exportWith(t *testing.T, export func(newquiz.File, Options) (*Package, error), src string) *Package {
+	t.Helper()
 	r, err := render.New(t.TempDir(), render.Config{Styles: map[string]string{"p": "margin: 0"}}, render.Course{BaseURL: "https://canvas.example.edu", ID: "1"})
 	if err != nil {
 		t.Fatal(err)
@@ -97,7 +102,7 @@ func export(t *testing.T, src string) *Package {
 	if err != nil {
 		t.Fatal(err)
 	}
-	p, err := Export(f, Options{BaseURL: "https://canvas.example.edu"})
+	p, err := export(f, Options{BaseURL: "https://canvas.example.edu"})
 	if err != nil {
 		t.Fatal(err)
 	}

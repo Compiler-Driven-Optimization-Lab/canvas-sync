@@ -1,8 +1,10 @@
-// Package qti writes New Quizzes as IMS QTI 2.1 content packages: a zip
-// holding imsmanifest.xml, an assessmentTest and an assessmentItem per
-// question, which other assessment systems can import.
+// Package qti writes New Quizzes as QTI packages. Export12 writes QTI 1.2
+// as Canvas exports New Quizzes, which Canvas imports back as New Quizzes
+// with every question type intact. Export writes IMS QTI 2.1 content
+// packages: a zip holding imsmanifest.xml, an assessmentTest and an
+// assessmentItem per question, which other assessment systems can import.
 //
-// Scoring is carried over as response processing, with each item's SCORE
+// In QTI 2.1, scoring is carried over as response processing, with each item's SCORE
 // worth its points: choices and true/false match the correct response (or
 // give each answer its points, when they vary), multiple answers score
 // partially (each correct choice adds, each wrong one takes away, never

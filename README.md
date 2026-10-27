@@ -318,9 +318,8 @@ their questions. Like Markdown pages, text quizzes only go one way.
 canvas-sync quiz convert --write modules/w1/quiz-1.quiz.yml  # replace a pulled quiz with its text form
 canvas-sync quiz build modules/w1/quiz-1.quiz.md         # print the structured .yml it compiles to
 canvas-sync quiz check modules/*/*.quiz.md               # validate
-canvas-sync quiz check --text2qti modules/w1/x.quiz.md   # also reject extensions
-canvas-sync quiz export modules/w1/x.quiz.md > x.txt     # a file text2qti reads, for QTI 1.2
-canvas-sync quiz qti modules/w1/x.quiz.md -o x.zip       # an IMS QTI 2.1 package
+canvas-sync quiz qti modules/w1/x.quiz.md -o x.zip       # a QTI 1.2 package Canvas imports
+canvas-sync quiz qti --version 2.1 modules/w1/x.quiz.md -o x.zip  # IMS QTI 2.1, for other systems
 ```
 
 #### Question files
@@ -343,8 +342,7 @@ are not synced themselves: a quiz that includes one shows as modified when
 the file changes, and the next push updates the question in every quiz
 that includes it. `check` checks question files too, even ones no quiz
 includes; `mv` rewrites the `Include:` lines of a file it
-moves; `quiz export` writes included questions in place; and
-`canvas-sync new question "AMAT" -b bank/caches` starts a file. Question
+moves; and `canvas-sync new question "AMAT" -b bank/caches` starts a file. Question
 files are a plain alternative to New Quizzes item banks, which the API
 cannot create.
 
@@ -353,13 +351,43 @@ text form into ` ```item ` blocks, and Canvas's default "Question N" titles
 into titles taken from the question text. Its output always compiles. The
 first push after converting rewrites the items' HTML once.
 
-### QTI 2.1
+### QTI
 
-`canvas-sync quiz qti` writes any quiz, text or structured, as an IMS QTI
-2.1 content package (`imsmanifest.xml`, an `assessmentTest`, and an
-`assessmentItem` per question) that validates against the QTI 2.1 and IMS
-Content Packaging schemas. Questions keep their scoring as response
-processing, each worth its points:
+`canvas-sync quiz qti` writes any quiz, text or structured, as a QTI
+package. By default it is QTI 1.2 in the form Canvas itself exports New
+Quizzes in, which Canvas imports back as a New Quiz (a QTI content
+migration with "import as New Quizzes"). Every question type survives the
+trip; this was checked by importing packages into the sandbox and
+comparing the items with the originals:
+
+| New Quizzes | QTI 1.2 (Canvas) | After import |
+|---|---|---|
+| multiple choice, true/false, multiple answers | `response_lid`, all or nothing or partial as Canvas scores it | the same, points per answer included |
+| numeric: exact, margin, range, precise | `varequal` with margin or precision, and the range it stands for | the same |
+| fill in multiple blanks, short answer | a response per blank, `[blank id]` in the text, Canvas's scoring algorithm per answer | the same, dropdowns included |
+| formula | Canvas's `calculated` extension: formula, variables, generated solutions | the same |
+| matching, categorization, ordering | Canvas's question types and extensions | the same, with ordering's end labels |
+| essay | `response_str` with Canvas's options; grader notes in the metadata | the same, word limits included |
+| file upload | `file_upload_question` | the same, but without type or count limits (a warning) |
+| stimulus | `text_only_question` | a stimulus |
+| per-question shuffle | `shuffle="Yes"` on the choices | the same |
+| feedback | general, correct, incorrect and per-choice `itemfeedback` | the same |
+| hot spot, item bank entries | left out, with a warning | |
+
+The quiz's title, instructions, points and its shuffle, one question at a
+time, can't go back and show correct answers options travel in Canvas's
+`assessment_meta.xml`. Links and images keep pointing at Canvas, made
+absolute with the course's `base_url`. To copy a quiz into another course
+you manage with canvas-sync, pushing the quiz file there does the same
+with nothing lost; the package is for courses and people outside it.
+
+#### QTI 2.1
+
+`canvas-sync quiz qti --version 2.1` writes an IMS QTI 2.1 content
+package (`imsmanifest.xml`, an `assessmentTest`, and an `assessmentItem`
+per question) that validates against the QTI 2.1 and IMS Content Packaging
+schemas, for other assessment systems. Questions keep their scoring as
+response processing, each worth its points:
 
 | New Quizzes | QTI 2.1 |
 |---|---|
@@ -399,13 +427,8 @@ QTI content migration, tested against the sandbox), a package gives:
 | file upload | left out | an error: Canvas's importer does not support it |
 | points per answer | all or nothing | all or nothing |
 
-QTI 1.2, Canvas's own export format, does import faithfully: a package
-from `quiz export` and text2qti came into New Quizzes with every question
-right, numeric answers (exact, margin, range), short answer and file
-upload included. text2qti cannot write canvas-sync's extensions, though,
-so a quiz that uses them cannot go that way. To copy any quiz into
-another Canvas course, push the quiz file to that course: that keeps
-every question type. The QTI 2.1 package is for other assessment systems.
+Canvas imports QTI 2.1 poorly, as the table shows; use QTI 1.2 to move
+a quiz into Canvas.
 
 ### Modules
 

@@ -232,31 +232,6 @@ func TestBuildIsDeterministic(t *testing.T) {
 	}
 }
 
-func TestExtensionsAndExport(t *testing.T) {
-	q, err := Parse([]byte(sample))
-	if err != nil {
-		t.Fatal(err)
-	}
-	err = Strict(q)
-	if err == nil {
-		t.Fatal("sample uses extensions but Strict passed")
-	}
-	for _, want := range []string{"numerical answer 1.345 sig 4", "fill in multiple blanks", "Formula: line", "Var: line", "Answers: line"} {
-		if !strings.Contains(err.Error(), want) {
-			t.Errorf("Strict error lacks %q:\n%v", want, err)
-		}
-	}
-
-	plain := "---\ntitle: Plain\n---\n1.  What is 2+3?\na)  6\n*b) 5\n\n2.  Explain.\n____\n"
-	out, err := Text2qti([]byte(plain), nil)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if want := "Quiz title: Plain\n1.  What is 2+3?\na)  6\n*b) 5\n\n2.  Explain.\n____\n"; string(out) != want {
-		t.Errorf("export:\n%s", out)
-	}
-}
-
 func TestParseErrors(t *testing.T) {
 	for name, src := range map[string]string{
 		"two correct":       "Quiz title: x\n1.  q\n*a) a\n*b) b\n",
@@ -529,20 +504,6 @@ func TestInclude(t *testing.T) {
 			t.Errorf("item %d has position %d", i+1, it.Position)
 		}
 	}
-	if err := Strict(q); err == nil || !strings.Contains(err.Error(), "ordering question (bank/order.question.md, line 2)") || strings.Contains(err.Error(), "Include:") {
-		t.Errorf("Strict = %v", err)
-	}
-
-	out, err := Text2qti([]byte("Quiz title: Q\nInclude: bank/order.question.md\n3.  Last.\n____\n"), r.ReadFile)
-	if err == nil {
-		t.Errorf("exported a quiz whose question file uses extensions:\n%s", out)
-	}
-	write("bank/plain.question.md", "1.  Plain?\n____\n")
-	out, err = Text2qti([]byte("Quiz title: Q\nInclude: bank/plain.question.md\n2.  Last.\n____\n"), r.ReadFile)
-	if want := "Quiz title: Q\n1.  Plain?\n____\n2.  Last.\n____\n"; err != nil || string(out) != want {
-		t.Errorf("Text2qti = %q, %v", out, err)
-	}
-
 	write("bank/nested.question.md", "Include: bank/plain.question.md\n")
 	write("bank/settings.question.md", "Quiz title: x\n1.  q\n____\n")
 	write("bank/id.question.md", "Id: 5\n1.  q\n____\n")

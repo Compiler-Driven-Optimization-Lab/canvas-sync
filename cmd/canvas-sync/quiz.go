@@ -21,7 +21,7 @@ import (
 func (a *app) quizCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "quiz",
-		Short: "Build, convert, check and export quizzes, including as QTI 2.1",
+		Short: "Build, convert, check and export quizzes as QTI",
 		Long: `Work with text quizzes: New Quizzes written as name.quiz.md in the
 plain-text format of text2qti (https://github.com/gpoore/text2qti), with
 canvas-sync's extensions for fill in multiple blanks, formula, matching,
@@ -29,12 +29,13 @@ categorization and ordering questions and more. Include: lines bring in the
 questions of question files (name.question.md), by their path from the
 repository root. status, pull and push handle text quizzes like any other
 file; these commands work offline and need no token. quiz qti exports a
-quiz of either form as an IMS QTI 2.1 package.
+quiz of either form as a QTI package: QTI 1.2 as Canvas writes it, or IMS
+QTI 2.1.
 
 -C points at the course repository so that course.yml's file aliases and
 vars apply, and included question files are found.`,
 	}
-	cmd.AddCommand(a.quizBuildCmd(), a.quizConvertCmd(), a.quizCheckCmd(), a.quizQTICmd(), a.quizExportCmd())
+	cmd.AddCommand(a.quizBuildCmd(), a.quizConvertCmd(), a.quizCheckCmd(), a.quizQTICmd())
 	return cmd
 }
 
@@ -130,16 +131,12 @@ first push rewrites each item's HTML once.`,
 }
 
 func (a *app) quizCheckCmd() *cobra.Command {
-	var strict bool
 	cmd := &cobra.Command{
-		Use:   "check <quiz.md>...",
-		Short: "Check that text quizzes compile",
-		Long: `Parse and compile text quizzes, reporting the first error in each. With
---text2qti, also report every use of syntax that text2qti itself does not
-read, so that the quiz can be exported for other tools.`,
-		Example: `  canvas-sync quiz check modules/*/*.quiz.md
-  canvas-sync quiz check --text2qti modules/week-1/quiz-1.quiz.md`,
-		Args: args(cobra.MinimumNArgs(1)),
+		Use:     "check <quiz.md>...",
+		Short:   "Check that text quizzes compile",
+		Long:    `Parse and compile text quizzes, reporting the first error in each.`,
+		Example: `  canvas-sync quiz check modules/*/*.quiz.md`,
+		Args:    args(cobra.MinimumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			r, err := a.quizRenderer()
 			if err != nil {
@@ -155,9 +152,6 @@ read, so that the quiz can be exported for other tools.`,
 				if err == nil {
 					_, err = quiztext.Build(q, r)
 				}
-				if err == nil && strict {
-					err = quiztext.Strict(q)
-				}
 				if err != nil {
 					failed = append(failed, fmt.Errorf("%s: %w", file, err))
 					continue
@@ -167,33 +161,42 @@ read, so that the quiz can be exported for other tools.`,
 			return errors.Join(failed...)
 		},
 	}
-	cmd.Flags().BoolVar(&strict, "text2qti", false, "also reject syntax text2qti does not read")
 	return cmd
 }
 
 func (a *app) quizQTICmd() *cobra.Command {
-	var out string
+	var out, version string
 	cmd := &cobra.Command{
 		Use:   "qti <quiz> --output <file.zip>",
-		Short: "Write a quiz as an IMS QTI 2.1 package",
+		Short: "Write a quiz as a QTI package, for Canvas or other systems",
 		Long: `Write a quiz, a text quiz (.quiz.md) or a structured one (.quiz.yml), as
-an IMS QTI 2.1 content package: a zip holding imsmanifest.xml, an
-assessmentTest and an assessmentItem per question, for importing into
-other assessment systems.
+a QTI content package.
 
-Questions keep their scoring as QTI response processing, worth their
-points, and formula questions become template variables drawn from their
-ranges. What QTI cannot express is approximated or left out, and listed
-as warnings: answers within an edit distance, regular expressions XML
-Schema patterns cannot match, restricted upload types and item-bank
-entries. Images and links keep pointing at Canvas, made absolute with the
-course's base_url when -C has a course.yml.`,
+By default the package is QTI 1.2 as Canvas writes it when exporting a New
+Quiz, which Canvas imports back as a New Quiz with every question type
+intact: formulas, blanks, matching, categorization and ordering included,
+with per-question shuffling and essay options. Text regions become
+stimuli. Upload type and count limits and hot spot questions do not
+survive, and item-bank entries are left out; each is listed as a warning.
+
+--version 2.1 writes IMS QTI 2.1 instead, for other assessment systems:
+an assessmentTest and an assessmentItem per question, keeping scoring as
+response processing and formula questions as template variables. What QTI
+2.1 cannot express is approximated or left out, with warnings. Canvas
+imports QTI 2.1 poorly; use 1.2 for Canvas.
+
+Images and links keep pointing at Canvas, made absolute with the course's
+base_url when -C has a course.yml.`,
 		Example: `  canvas-sync quiz qti modules/week-1/caches.quiz.md -o caches.zip
-  canvas-sync quiz qti modules/week-1/quiz-1.quiz.yml -o quiz-1.zip`,
+  canvas-sync quiz qti --version 2.1 modules/week-1/quiz-1.quiz.yml -o quiz-1.zip`,
 		Args: args(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if out == "" {
 				return usagef("--output is required")
+			}
+			export := map[string]func(newquiz.File, qti.Options) (*qti.Package, error){"1.2": qti.Export12, "2.1": qti.Export}[version]
+			if export == nil {
+				return usagef("--version is 1.2 or 2.1, not %q", version)
 			}
 			r, err := a.quizRenderer()
 			if err != nil {
@@ -216,7 +219,7 @@ course's base_url when -C has a course.yml.`,
 			if cfg, err := course.Load(filepath.Join(a.dir, course.File)); err == nil {
 				opts.BaseURL = cfg.Canvas.BaseURL
 			}
-			pkg, err := qti.Export(f, opts)
+			pkg, err := export(f, opts)
 			if err != nil {
 				return fmt.Errorf("%s: %w", args[0], err)
 			}
@@ -235,37 +238,7 @@ course's base_url when -C has a course.yml.`,
 		},
 	}
 	cmd.Flags().StringVarP(&out, "output", "o", "", "`file` to write the zip to (required)")
-	return cmd
-}
-
-func (a *app) quizExportCmd() *cobra.Command {
-	var out string
-	cmd := &cobra.Command{
-		Use:   "export <quiz.md>",
-		Short: "Print a text quiz as text2qti reads it, for QTI 1.2",
-		Long: `Print a text quiz in plain text2qti syntax, turning front matter into
-Quiz title: and Quiz description: lines, and Include: lines into the
-questions they include, for building QTI packages with text2qti. Fails,
-listing them, if the quiz uses canvas-sync's other extensions.`,
-		Example: `  canvas-sync quiz export modules/week-1/quiz-1.quiz.md -o quiz-1.txt && text2qti quiz-1.txt`,
-		Args:    args(cobra.ExactArgs(1)),
-		RunE: func(cmd *cobra.Command, args []string) error {
-			r, err := a.quizRenderer()
-			if err != nil {
-				return err
-			}
-			src, err := os.ReadFile(args[0])
-			if err != nil {
-				return err
-			}
-			data, err := quiztext.Text2qti(src, r.ReadFile)
-			if err != nil {
-				return fmt.Errorf("%s: %w", args[0], err)
-			}
-			return writeOut(cmd.OutOrStdout(), out, data)
-		},
-	}
-	cmd.Flags().StringVarP(&out, "output", "o", "", "write to `file` instead of standard output")
+	cmd.Flags().StringVar(&version, "version", "1.2", "QTI `version`: 1.2 (Canvas) or 2.1")
 	return cmd
 }
 

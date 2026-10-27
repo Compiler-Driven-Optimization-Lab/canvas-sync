@@ -4,7 +4,7 @@
 // the item structure, IDs and HTML are generated.
 //
 // The format is text2qti's, with these extensions, which text2qti itself
-// does not accept (see Quiz.Extensions and canvas-sync quiz check --text2qti):
+// does not accept:
 //
 //   - YAML front matter with the quiz's Canvas settings
 //   - fill in multiple blanks: [[answer]] in question text, with
@@ -31,7 +31,6 @@ import (
 	"errors"
 	"fmt"
 	"io"
-	"math"
 	"reflect"
 	"regexp"
 	"strconv"
@@ -49,13 +48,6 @@ type Quiz struct {
 	Description string         // Quiz description:, Markdown
 	Options     map[string]bool
 	Questions   []*Question
-	// Extensions lists every use of syntax that text2qti lacks.
-	Extensions []Extension
-}
-
-type Extension struct {
-	Line int
-	What string
 }
 
 // Question types.
@@ -163,7 +155,6 @@ type pattern struct {
 	name string
 	re   *regexp.Regexp
 	mode mode
-	ext  bool
 }
 
 func pat(name, re string, m mode) pattern {
@@ -171,11 +162,6 @@ func pat(name, re string, m mode) pattern {
 		return pattern{name: name, re: regexp.MustCompile(`^(?:` + re + `)[ \t]*$`), mode: m}
 	}
 	return pattern{name: name, re: regexp.MustCompile(`^(?:` + re + `)[ \t]+`), mode: m}
-}
-
-func ext(p pattern) pattern {
-	p.ext = true
-	return p
 }
 
 // patterns follow text2qti's start_patterns, in its order.
@@ -192,11 +178,11 @@ var patterns = []pattern{
 	pat("solution", `!`, multiPara),
 	pat("essay", `___+`, noContent),
 	pat("upload", `\^\^\^+`, noContent),
-	ext(pat("upload_types", `\^\^\^+`, single)),
+	pat("upload_types", `\^\^\^+`, single),
 	pat("numerical", `=`, single),
 	pat("question_title", `[Tt]itle:`, paragraph),
 	pat("question_points", `[Pp]oints:`, single),
-	ext(pat("item_id", `[Ii]d:`, single)),
+	pat("item_id", `[Ii]d:`, single),
 	pat("text_title", `[Tt]ext [Tt]itle:`, paragraph),
 	pat("text", `[Tt]ext:`, multiPara),
 	pat("quiz_title", `[Qq]uiz [Tt]itle:`, paragraph),
@@ -209,31 +195,16 @@ var patterns = []pattern{
 	pat("show correct answers", `[Ss]how correct answers:`, single),
 	pat("one question at a time", `[Oo]ne question at a time:`, single),
 	pat("can't go back", `[Cc]an't go back:`, single),
-	ext(pat("formula", `[Ff]ormula:`, single)),
-	ext(pat("var", `[Vv]ar:`, single)),
-	ext(pat("answers", `[Aa]nswers:`, single)),
-	ext(pat("match", `[Mm]atch:`, single)),
-	ext(pat("category", `[Cc]ategory:`, single)),
-	ext(pat("distractor", `[Dd]istractor:`, single)),
-	ext(pat("order", `\d+\)`, multiPara)),
-	ext(pat("top_label", `[Tt]op label:`, single)),
-	ext(pat("bottom_label", `[Bb]ottom label:`, single)),
-	ext(pat("include", `[Ii]nclude:`, single)),
-}
-
-var extLabels = map[string]string{
-	"formula":      "Formula: line",
-	"var":          "Var: line",
-	"answers":      "Answers: line",
-	"upload_types": "file types after ^^^^",
-	"item_id":      "Id: line",
-	"match":        "matching question",
-	"category":     "categorization question",
-	"distractor":   "Distractor: line",
-	"order":        "ordering question",
-	"top_label":    "Top label: line",
-	"bottom_label": "Bottom label: line",
-	"include":      "Include: line",
+	pat("formula", `[Ff]ormula:`, single),
+	pat("var", `[Vv]ar:`, single),
+	pat("answers", `[Aa]nswers:`, single),
+	pat("match", `[Mm]atch:`, single),
+	pat("category", `[Cc]ategory:`, single),
+	pat("distractor", `[Dd]istractor:`, single),
+	pat("order", `\d+\)`, multiPara),
+	pat("top_label", `[Tt]op label:`, single),
+	pat("bottom_label", `[Bb]ottom label:`, single),
+	pat("include", `[Ii]nclude:`, single),
 }
 
 var quizOptions = []string{"shuffle answers", "show correct answers", "one question at a time", "can't go back"}
@@ -274,7 +245,6 @@ func parse(src []byte, front bool) (*Quiz, error) {
 		if q.Front, _ = front.(map[string]any); q.Front == nil {
 			q.Front = map[string]any{}
 		}
-		q.Extensions = append(q.Extensions, Extension{1, "YAML front matter"})
 		first = end + 1
 	}
 
@@ -356,7 +326,6 @@ func (p *parser) settingsBlock(lines []string, i int) (int, error) {
 		return 0, &lineError{num, fmt.Errorf("question settings (%s): %w", strings.Join(settingKeys, ", "), err)}
 	}
 	p.settings, p.attrLine = &set, num
-	p.quiz.Extensions = append(p.quiz.Extensions, Extension{num, "--- block of question settings"})
 	return j + 1, nil
 }
 
@@ -419,9 +388,6 @@ func (p *parser) run(lines []string, first int) error {
 			var items []string
 			if pt.name == "category" {
 				items, next = indented(lines, i+1)
-			}
-			if pt.ext {
-				p.quiz.Extensions = append(p.quiz.Extensions, Extension{num, extLabels[pt.name]})
 			}
 			if err := p.apply(pt.name, text, num); err != nil {
 				return &lineError{num, err}
@@ -491,7 +457,6 @@ func (p *parser) fence(lines []string, i int) (int, error) {
 		return 0, &lineError{num, err}
 	}
 	p.q.Type, p.q.Item = Verbatim, &item
-	p.quiz.Extensions = append(p.quiz.Extensions, Extension{num, "```item block"})
 	return j + 1, nil
 }
 
@@ -587,15 +552,9 @@ func (p *parser) apply(name, text string, line int) error {
 		if err := setType(Numeric); err != nil {
 			return err
 		}
-		n, extended, err := parseNumeric(text)
+		n, err := parseNumeric(text)
 		if err != nil {
 			return err
-		}
-		if extended {
-			p.quiz.Extensions = append(p.quiz.Extensions, Extension{line, "numerical answer " + text})
-		}
-		if len(q.Numeric) > 0 {
-			p.quiz.Extensions = append(p.quiz.Extensions, Extension{line, "several numerical answers"})
 		}
 		q.Numeric = append(q.Numeric, n)
 	case "formula":
@@ -696,9 +655,6 @@ func (p *parser) start(line int, text string) error {
 		if err != nil || pts <= 0 {
 			return fmt.Errorf("points must be a positive number, not %q", p.points)
 		}
-		if pts*2 != math.Trunc(pts*2) {
-			p.quiz.Extensions = append(p.quiz.Extensions, Extension{p.attrLine, "points that are not a whole or half number"})
-		}
 		q.Points = pts
 	}
 	p.title, p.points, p.id, p.last, p.settings = "", "", "", nil, nil
@@ -722,7 +678,6 @@ func (p *parser) finish(line int) error {
 			return fail("a %s question cannot also have [[blanks]]", q.Type)
 		}
 		q.Type = Fill
-		p.quiz.Extensions = append(p.quiz.Extensions, Extension{q.Line, "fill in multiple blanks"})
 	}
 	if len(q.Distractors) > 0 && q.Type != Matching && q.Type != Category {
 		return fail("Distractor: lines belong in matching and categorization questions")
@@ -877,29 +832,29 @@ func number(s string) (string, error) {
 
 // parseNumeric reads a numerical answer. extended reports forms text2qti
 // lacks.
-func parseNumeric(text string) (n *NumericAnswer, extended bool, err error) {
+func parseNumeric(text string) (*NumericAnswer, error) {
 	switch {
 	case strings.HasPrefix(text, "["):
 		if !strings.HasSuffix(text, "]") || !strings.Contains(text, ",") {
-			return nil, false, errors.New(`expected "[<min>, <max>]"`)
+			return nil, errors.New(`expected "[<min>, <max>]"`)
 		}
 		lo, hi, _ := strings.Cut(text[1:len(text)-1], ",")
 		start, err1 := number(lo)
 		end, err2 := number(hi)
 		if err := errors.Join(err1, err2); err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		a, _ := strconv.ParseFloat(start, 64)
 		b, _ := strconv.ParseFloat(end, 64)
 		if a > b {
-			return nil, false, errors.New("range minimum is above its maximum")
+			return nil, errors.New("range minimum is above its maximum")
 		}
-		return &NumericAnswer{Type: "withinARange", Start: start, End: end}, false, nil
+		return &NumericAnswer{Type: "withinARange", Start: start, End: end}, nil
 	case strings.Contains(text, "+-"):
 		v, m, _ := strings.Cut(text, "+-")
 		value, err := number(v)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		m = strings.TrimSpace(m)
 		kind := "absolute"
@@ -908,35 +863,35 @@ func parseNumeric(text string) (n *NumericAnswer, extended bool, err error) {
 		}
 		margin, err := number(m)
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		if f, _ := strconv.ParseFloat(margin, 64); f == 0 {
-			return &NumericAnswer{Type: "exactResponse", Value: value}, false, nil
+			return &NumericAnswer{Type: "exactResponse", Value: value}, nil
 		}
-		return &NumericAnswer{Type: "marginOfError", Value: value, Margin: margin, MarginType: kind}, false, nil
+		return &NumericAnswer{Type: "marginOfError", Value: value, Margin: margin, MarginType: kind}, nil
 	}
 	fields := strings.Fields(text)
 	if len(fields) == 3 && (fields[1] == "sig" || fields[1] == "dp") {
 		value, err := number(fields[0])
 		if err != nil {
-			return nil, false, err
+			return nil, err
 		}
 		digits, err := strconv.Atoi(fields[2])
 		if err != nil || digits < 0 {
-			return nil, false, fmt.Errorf("%q is not a number of digits", fields[2])
+			return nil, fmt.Errorf("%q is not a number of digits", fields[2])
 		}
 		kind := "significantDigits"
 		if fields[1] == "dp" {
 			kind = "decimalPlaces"
 		}
-		return &NumericAnswer{Type: "preciseResponse", Value: value, Precision: fields[2], PrecisionType: kind}, true, nil
+		return &NumericAnswer{Type: "preciseResponse", Value: value, Precision: fields[2], PrecisionType: kind}, nil
 	}
 	value, err := number(text)
 	if err != nil {
-		return nil, false, fmt.Errorf(`expected "<integer>", "<number> +- <margin>", "[<min>, <max>]" or "<number> sig|dp <digits>"`)
+		return nil, fmt.Errorf(`expected "<integer>", "<number> +- <margin>", "[<min>, <max>]" or "<number> sig|dp <digits>"`)
 	}
 	// text2qti accepts only integers here.
-	return &NumericAnswer{Type: "exactResponse", Value: value}, strings.ContainsAny(value, ".eE"), nil
+	return &NumericAnswer{Type: "exactResponse", Value: value}, nil
 }
 
 var varRe = regexp.MustCompile(`^([A-Za-z_]\w*)\s*\[\s*([^,\]]+)\s*,\s*([^\]]+)\]\s*(\d+)?$`)
