@@ -621,7 +621,18 @@ func (s *Syncer) Push(ctx context.Context, paths []string) error {
 	}
 	s.pushing = !s.DryRun
 	defer func() { s.pushing = false }()
-	// Plain files go first. A replaced file has a new ID, so content that
+	// Deletions go first, in reverse order: a module before its content,
+	// since Canvas edits a module when a file it lists is deleted.
+	for i := len(items) - 1; i >= 0; i-- {
+		it := items[i]
+		if it.Change != LocalDeleted || !matches(paths, it.Path) || it.Target.PullOnly {
+			continue
+		}
+		if err := s.delete(ctx, it); err != nil {
+			return err
+		}
+	}
+	// Plain files go next. A replaced file has a new ID, so content that
 	// links to it changes: look again before pushing the rest.
 	uploaded, err := s.pushItems(ctx, paths, items, true)
 	if err != nil {
@@ -674,9 +685,7 @@ func (s *Syncer) pushItems(ctx context.Context, paths []string, items []Item, as
 				continue
 			}
 			err = s.push(ctx, it, it.ID)
-		case LocalDeleted:
-			err = s.delete(ctx, it)
-		default:
+		default: // deletions are done
 			continue
 		}
 		if err != nil {

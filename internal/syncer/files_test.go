@@ -2,11 +2,13 @@ package syncer
 
 import (
 	"bytes"
+	"context"
 	"fmt"
 	"io"
 	"strings"
 	"testing"
 
+	"cdol-infra-canvas/internal/canvas"
 	"cdol-infra-canvas/internal/files"
 	"cdol-infra-canvas/internal/kind"
 	"cdol-infra-canvas/internal/modules"
@@ -85,5 +87,51 @@ func TestPlainFiles(t *testing.T) {
 	problems := fmt.Sprint(s.Check())
 	if !strings.Contains(problems, "syllabus.pdf: is a Git LFS pointer") || !strings.Contains(problems, "missing.pdf is not a file canvas-sync uploads") {
 		t.Errorf("problems: %s", problems)
+	}
+}
+
+// recorder is a kind whose objects all exist in Canvas, unchanged since
+// the last sync, and which records deletions.
+type recorder struct {
+	key, suffix string
+	log         *[]string
+}
+
+func (r recorder) Spec() kind.Spec {
+	return kind.Spec{Key: r.key, Name: r.key, Suffix: r.suffix, Ext: ".txt"}
+}
+func (r recorder) List(context.Context, *canvas.Client, string) ([]kind.Remote, error) {
+	return []kind.Remote{{ID: "1", Version: "v"}}, nil
+}
+func (recorder) Fetch(context.Context, *canvas.Client, string, string) ([]byte, error) {
+	return nil, nil
+}
+func (recorder) Push(context.Context, *canvas.Client, string, string, []byte) (kind.Pushed, error) {
+	return kind.Pushed{}, nil
+}
+func (r recorder) Delete(_ context.Context, _ *canvas.Client, _, id string) error {
+	*r.log = append(*r.log, r.key)
+	return nil
+}
+func (recorder) Check([]byte) (string, error) { return "", nil }
+
+// Deletions run in reverse order, so that a module goes before the
+// content it lists, which Canvas would otherwise edit it to drop.
+func TestPruneDeletesModulesFirst(t *testing.T) {
+	var log []string
+	content, mods := recorder{"content", "content", &log}, recorder{"mods", "mod", &log}
+	root := t.TempDir()
+	s, err := New(nil, "1", root, []kind.Target{{Kind: content}, {Kind: mods}}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	s.state.Entries["a.content.txt"] = &Entry{Kind: "content", ID: "1", Version: "v"}
+	s.state.Entries["a.mod.txt"] = &Entry{Kind: "mods", ID: "1", Version: "v"}
+	s.Prune = true
+	if err := s.Push(context.Background(), nil); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(log) != "[mods content]" {
+		t.Errorf("deleted in order %v", log)
 	}
 }
