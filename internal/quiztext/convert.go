@@ -57,7 +57,7 @@ func Convert(f newquiz.File) ([]byte, error) {
 		if it.EntryType == "Item" {
 			n++ // number questions only
 		}
-		if text, ok := convertItem(it, n); ok {
+		if text, ok := convertItem(it, n, f.Settings["shuffle_answers"] == true); ok {
 			b.WriteString(text)
 			continue
 		}
@@ -95,7 +95,9 @@ var (
 	defaultTitleRe = regexp.MustCompile(`^Question \d*$`)
 )
 
-func convertItem(it newquiz.Item, n int) (string, bool) {
+// convertItem writes an item as a question, given whether the quiz shuffles
+// answers, or reports false when it has no text form.
+func convertItem(it newquiz.Item, n int, shuffle bool) (string, bool) {
 	e := it.Entry
 	if it.EntryType == "Stimulus" && e != nil {
 		return stimulusText(it)
@@ -118,9 +120,10 @@ func convertItem(it newquiz.Item, n int) (string, bool) {
 	answerFeedback, _ := e["answer_feedback"].(map[string]any)
 	data, _ := e["interaction_data"].(map[string]any)
 	scoring, _ := e["scoring_data"].(map[string]any)
+	props, _ := e["properties"].(map[string]any)
 	var set Settings // written before the question when not empty
 	question := func(text string) {
-		if set.Scoring != "" || len(set.AnswerPoints) > 0 {
+		if !set.empty() {
 			writeSettings(&b, set)
 		}
 		writeBlock(&b, strconv.Itoa(n)+".", text)
@@ -140,6 +143,9 @@ func convertItem(it newquiz.Item, n int) (string, bool) {
 			}
 			set.AnswerPoints = points
 		default:
+			return "", false
+		}
+		if !shuffleSetting(&set, props, "choices", shuffle) {
 			return "", false
 		}
 		correct := map[string]bool{}
@@ -203,6 +209,9 @@ func convertItem(it newquiz.Item, n int) (string, bool) {
 			b.WriteString("=   " + line + "\n")
 		}
 	case "essay":
+		if !essaySettings(&set, data, props) {
+			return "", false
+		}
 		question(toMarkdown(body))
 		writeFeedback(&b, "...", feedback["neutral"])
 		b.WriteString("____\n")
@@ -210,7 +219,12 @@ func convertItem(it newquiz.Item, n int) (string, bool) {
 			writeBlock(&b, "!", s)
 		}
 	case "file-upload":
-		props, _ := e["properties"].(map[string]any)
+		if data["restrict_count"] == true {
+			set.MaxFiles = toInt(data["files_count"])
+		}
+		if !sameValues(data, uploadData(&set)) {
+			return "", false
+		}
 		question(toMarkdown(body))
 		writeFeedback(&b, "...", feedback["neutral"])
 		types, _ := props["allowed_types"].(string)
@@ -229,13 +243,14 @@ func convertItem(it newquiz.Item, n int) (string, bool) {
 			break
 		}
 		text, ok := blanksText(body, data, scoring)
-		if !ok {
+		if !ok || !dropdownShuffle(&set, props, shuffle) {
 			return "", false
 		}
 		question(text)
 		writeFeedback(&b, "...", feedback["neutral"])
 	case "matching":
 		lines, ok := matchingLines(data, scoring)
+		ok = ok && shuffleSetting(&set, props, "questions", shuffle)
 		switch e["scoring_algorithm"] {
 		case "PartialDeep":
 		case "DeepEquals":
@@ -251,14 +266,13 @@ func convertItem(it newquiz.Item, n int) (string, bool) {
 		b.WriteString(lines)
 	case "categorization":
 		lines, ok := categoryLines(data, scoring)
-		if !ok {
+		if !ok || !shuffleSetting(&set, props, "questions", shuffle) {
 			return "", false
 		}
 		question(toMarkdown(body))
 		writeFeedback(&b, "...", feedback["neutral"])
 		b.WriteString(lines)
 	case "ordering":
-		props, _ := e["properties"].(map[string]any)
 		lines, ok := orderLines(data, scoring, props)
 		if !ok {
 			return "", false
@@ -483,6 +497,82 @@ func writeSettings(b *strings.Builder, set Settings) {
 	enc.SetIndent(2)
 	_ = enc.Encode(set)
 	b.WriteString("---\n" + buf.String() + "---\n")
+}
+
+// shuffleSetting sets a question's shuffle from its shuffle rule for key
+// when it differs from the quiz's, and reports false when the rule locks
+// choices in place, which the format cannot express.
+func shuffleSetting(set *Settings, props map[string]any, key string, quiz bool) bool {
+	rules, _ := props["shuffle_rules"].(map[string]any)
+	rule, _ := rules[key].(map[string]any)
+	if locked, _ := rule["to_lock"].([]any); len(locked) > 0 {
+		return false
+	}
+	if shuffled, ok := rule["shuffled"].(bool); ok && shuffled != quiz {
+		set.Shuffle = &shuffled
+	}
+	return true
+}
+
+// dropdownShuffle sets a fill-in-the-blank question's shuffle from its
+// dropdowns' rules, and reports false when they disagree.
+func dropdownShuffle(set *Settings, props map[string]any, quiz bool) bool {
+	rules, _ := props["shuffle_rules"].(map[string]any)
+	blanks, _ := rules["blanks"].(map[string]any)
+	children, _ := blanks["children"].(map[string]any)
+	seen := map[bool]bool{}
+	for _, c := range children {
+		cm, _ := c.(map[string]any)
+		rule, _ := cm["children"].(map[string]any)
+		if choices, ok := rule["choices"].(map[string]any); ok {
+			shuffled, _ := choices["shuffled"].(bool)
+			seen[shuffled] = true
+		}
+	}
+	if len(seen) > 1 {
+		return false
+	}
+	for shuffled := range seen {
+		if shuffled != quiz {
+			set.Shuffle = &shuffled
+		}
+	}
+	return true
+}
+
+// essaySettings sets an essay's options from its interaction data, and
+// reports false when the item has options the format cannot express.
+func essaySettings(set *Settings, data, props map[string]any) bool {
+	if data["word_limit_enabled"] == true {
+		set.MinWords, set.MaxWords = toInt(data["word_limit_min"]), toInt(data["word_limit_max"])
+	}
+	set.WordCount = data["word_count"] == true
+	set.SpellCheck = data["spell_check"] == true
+	if data["rce"] == false {
+		off := false
+		set.RichText = &off
+	}
+	wantData, wantProps := essayData(set)
+	// Canvas returns Build's userResponse as user_response.
+	wantData["user_response"] = wantData["userResponse"]
+	return sameValues(data, wantData) && sameValues(props, wantProps)
+}
+
+// sameValues reports whether each of have's values is want's, compared as
+// text, since Canvas writes some numbers as strings.
+func sameValues(have, want map[string]any) bool {
+	for k, v := range have {
+		w, ok := want[k]
+		if !ok || fmt.Sprint(v) != fmt.Sprint(w) {
+			return false
+		}
+	}
+	return true
+}
+
+func toInt(v any) int {
+	n, _ := strconv.Atoi(fmt.Sprint(v))
+	return n
 }
 
 // answerPoints gives the points of a multiple choice question's answers

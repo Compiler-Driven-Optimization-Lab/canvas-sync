@@ -193,7 +193,7 @@ func buildItem(index int, q *Question, opts map[string]bool, r kind.Renderer) (n
 	}
 	entry["feedback"] = feedback
 
-	shuffle := map[string]any{"shuffled": opts["shuffle answers"], "to_lock": []any{}}
+	shuffled := q.Settings.shuffle(opts["shuffle answers"])
 	switch q.Type {
 	case Choice, Multi:
 		if q.Type == Choice && isTrueFalse(q.Choices) {
@@ -209,7 +209,7 @@ func buildItem(index int, q *Question, opts map[string]bool, r kind.Renderer) (n
 		}
 		entry["interaction_data"] = map[string]any{"choices": choices}
 		entry["answer_feedback"] = feedback
-		entry["properties"] = map[string]any{"shuffle_rules": map[string]any{"choices": shuffle}}
+		entry["properties"] = map[string]any{"shuffle_rules": map[string]any{"choices": map[string]any{"shuffled": shuffled, "to_lock": []any{}}}}
 		set := q.Settings
 		if set == nil {
 			set = &Settings{}
@@ -251,7 +251,7 @@ func buildItem(index int, q *Question, opts map[string]bool, r kind.Renderer) (n
 		body += "\n" + `<p><span id="blank_` + ids.next("blank") + `"></span></p>`
 		fallthrough
 	case Fill:
-		fillBlanks(entry, body, blanks, &ids)
+		fillBlanks(entry, body, blanks, &ids, shuffled)
 	case Numeric:
 		var values []any
 		for _, n := range q.Numeric {
@@ -276,20 +276,12 @@ func buildItem(index int, q *Question, opts map[string]bool, r kind.Renderer) (n
 		entry["scoring_data"] = map[string]any{"value": values}
 	case Essay:
 		entry["interaction_type_slug"] = "essay"
-		entry["interaction_data"] = map[string]any{
-			"essay": nil, "file_upload": false, "rce": true, "spell_check": false,
-			"userResponse": map[string]any{"value": map[string]any{}}, "word_count": false,
-			"word_limit_enabled": false, "word_limit_max": nil, "word_limit_min": nil,
-		}
-		entry["properties"] = map[string]any{
-			"rich_content_editor": false, "show_word_count": false, "spell_check": false,
-			"word_limit": false, "word_limit_max": 0, "word_limit_min": 0,
-		}
+		entry["interaction_data"], entry["properties"] = essayData(q.Settings)
 		entry["scoring_algorithm"] = "None"
 		entry["scoring_data"] = map[string]any{"value": q.Solution}
 	case Upload:
 		entry["interaction_type_slug"] = "file-upload"
-		entry["interaction_data"] = map[string]any{"files_count": 1, "restrict_count": false}
+		entry["interaction_data"] = uploadData(q.Settings)
 		entry["properties"] = map[string]any{"allowed_types": q.Types, "restrict_types": q.Types != ""}
 		entry["scoring_algorithm"] = "None"
 		entry["scoring_data"] = map[string]any{"value": ""}
@@ -316,7 +308,7 @@ func buildItem(index int, q *Question, opts map[string]bool, r kind.Renderer) (n
 		sort.Strings(answers)
 		entry["interaction_type_slug"] = "matching"
 		entry["interaction_data"] = map[string]any{"answers": toAnySlice(answers), "questions": questions}
-		entry["properties"] = map[string]any{"shuffle_rules": map[string]any{"questions": map[string]any{"shuffled": opts["shuffle answers"]}}}
+		entry["properties"] = map[string]any{"shuffle_rules": map[string]any{"questions": map[string]any{"shuffled": shuffled}}}
 		entry["scoring_algorithm"] = "PartialDeep"
 		if q.Settings != nil && q.Settings.Scoring == "all-or-nothing" {
 			entry["scoring_algorithm"] = "DeepEquals"
@@ -346,7 +338,7 @@ func buildItem(index int, q *Question, opts map[string]bool, r kind.Renderer) (n
 		entry["interaction_type_slug"] = "categorization"
 		// Canvas calls every item to sort a distractor, right or wrong.
 		entry["interaction_data"] = map[string]any{"categories": categories, "distractors": items, "category_order": order}
-		entry["properties"] = map[string]any{"shuffle_rules": map[string]any{"questions": map[string]any{"shuffled": false}}}
+		entry["properties"] = map[string]any{"shuffle_rules": map[string]any{"questions": map[string]any{"shuffled": shuffled}}}
 		entry["scoring_algorithm"] = "Categorization"
 		entry["scoring_data"] = map[string]any{"value": value, "score_method": "all_or_nothing"}
 	case Ordering:
@@ -408,7 +400,7 @@ func buildChoices(answers []*Answer, ids *idSource, r kind.Renderer) (choices []
 	return choices, correct, feedback, nil
 }
 
-func fillBlanks(entry map[string]any, body string, blanks []blank, ids *idSource) {
+func fillBlanks(entry map[string]any, body string, blanks []blank, ids *idSource, shuffled bool) {
 	ids.reset("blank")
 	var data, scoring []any
 	children := map[string]any{}
@@ -437,6 +429,7 @@ func fillBlanks(entry map[string]any, body string, blanks []blank, ids *idSource
 				}
 			}
 			bd["answer_type"], bd["choices"] = "dropdown", choices
+			children[strconv.Itoa(i)] = map[string]any{"children": map[string]any{"choices": map[string]any{"shuffled": shuffled}}}
 		}
 		data = append(data, bd)
 		scoring = append(scoring, map[string]any{"id": id, "scoring_algorithm": algorithm, "scoring_data": sd})
@@ -447,6 +440,40 @@ func fillBlanks(entry map[string]any, body string, blanks []blank, ids *idSource
 	entry["properties"] = map[string]any{"shuffle_rules": map[string]any{"blanks": map[string]any{"children": children}}}
 	entry["scoring_algorithm"] = "MultipleMethods"
 	entry["scoring_data"] = map[string]any{"value": scoring, "working_item_body": working}
+}
+
+// essayData gives an essay's interaction data and properties. Canvas keeps
+// most options in both.
+func essayData(set *Settings) (data, props map[string]any) {
+	if set == nil {
+		set = &Settings{}
+	}
+	limited := set.MinWords != 0 || set.MaxWords != 0
+	least, most := any(nil), any(nil)
+	if set.MinWords != 0 {
+		least = set.MinWords
+	}
+	if set.MaxWords != 0 {
+		most = set.MaxWords
+	}
+	data = map[string]any{
+		"essay": nil, "file_upload": false, "rce": set.RichText == nil || *set.RichText, "spell_check": set.SpellCheck,
+		"userResponse": map[string]any{"value": map[string]any{}}, "word_count": set.WordCount,
+		"word_limit_enabled": limited, "word_limit_max": most, "word_limit_min": least,
+	}
+	props = map[string]any{
+		"rich_content_editor": false, "show_word_count": set.WordCount, "spell_check": set.SpellCheck,
+		"word_limit": limited, "word_limit_max": set.MaxWords, "word_limit_min": set.MinWords,
+	}
+	return data, props
+}
+
+// uploadData gives a file upload question's interaction data.
+func uploadData(set *Settings) map[string]any {
+	if set == nil || set.MaxFiles == 0 {
+		return map[string]any{"files_count": 1, "restrict_count": false}
+	}
+	return map[string]any{"files_count": set.MaxFiles, "restrict_count": true}
 }
 
 // buildFormula evaluates the formula at random values of its variables to

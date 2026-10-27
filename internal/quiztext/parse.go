@@ -19,7 +19,7 @@
 //   - matching (Match: prompt -> answer), categorization (Category: with
 //     its items indented below) and ordering (1), 2), ... in order)
 //     questions, with Distractor: lines for wrong answers or items
-//   - a --- block of YAML before a question, setting its scoring options
+//   - a --- block of YAML before a question, setting its options
 //     (see Settings)
 //   - Include: lines naming question files (name.question.md) by their path
 //     from the repository root, whose questions take the line's place
@@ -32,6 +32,7 @@ import (
 	"fmt"
 	"io"
 	"math"
+	"reflect"
 	"regexp"
 	"strconv"
 	"strings"
@@ -303,6 +304,32 @@ type Settings struct {
 	// they are worth: the correct one the question's points unless given,
 	// the others none.
 	AnswerPoints map[string]float64 `yaml:"answer_points,omitempty"`
+	// Shuffle shuffles the choices of a multiple choice, multiple answers
+	// or fill-in-the-blank dropdown question, or the prompts or items of a
+	// matching or categorization question, for each student. Unset, the
+	// quiz's Shuffle answers option decides.
+	Shuffle *bool `yaml:"shuffle,omitempty"`
+	// Essay options: a word limit, a word count shown as students type,
+	// spell checking and the rich content editor (on unless set false).
+	MinWords   int   `yaml:"min_words,omitempty"`
+	MaxWords   int   `yaml:"max_words,omitempty"`
+	WordCount  bool  `yaml:"word_count,omitempty"`
+	SpellCheck bool  `yaml:"spell_check,omitempty"`
+	RichText   *bool `yaml:"rich_text,omitempty"`
+	// MaxFiles limits how many files a file upload question accepts.
+	MaxFiles int `yaml:"max_files,omitempty"`
+}
+
+func (s *Settings) empty() bool {
+	return s == nil || reflect.ValueOf(*s).IsZero()
+}
+
+// shuffle is whether a question shuffles, given the quiz's option.
+func (s *Settings) shuffle(quiz bool) bool {
+	if s == nil || s.Shuffle == nil {
+		return quiz
+	}
+	return *s.Shuffle
 }
 
 func isFence(line string) bool {
@@ -326,7 +353,7 @@ func (p *parser) settingsBlock(lines []string, i int) (int, error) {
 	dec := yaml.NewDecoder(strings.NewReader(strings.Join(lines[i+1:j], "\n")))
 	dec.KnownFields(true)
 	if err := dec.Decode(&set); err != nil && !errors.Is(err, io.EOF) {
-		return 0, &lineError{num, fmt.Errorf("question settings (scoring, answer_points): %w", err)}
+		return 0, &lineError{num, fmt.Errorf("question settings (%s): %w", strings.Join(settingKeys, ", "), err)}
 	}
 	p.settings, p.attrLine = &set, num
 	p.quiz.Extensions = append(p.quiz.Extensions, Extension{num, "--- block of question settings"})
@@ -964,6 +991,8 @@ func parseAnswers(text string, f *FormulaAnswer) error {
 	return nil
 }
 
+var settingKeys = []string{"scoring", "answer_points", "shuffle", "min_words", "max_words", "word_count", "spell_check", "rich_text", "max_files"}
+
 // checkSettings checks that a question's settings suit its type.
 func (q *Question) checkSettings() error {
 	set := q.Settings
@@ -979,10 +1008,26 @@ func (q *Question) checkSettings() error {
 	default:
 		return fmt.Errorf("scoring is partial or all-or-nothing, not %q", set.Scoring)
 	}
+	trueFalse := q.Type == Choice && isTrueFalse(q.Choices)
+	if set.Shuffle != nil && (trueFalse || !contains([]string{Choice, Multi, Fill, Matching, Category}, q.Type)) {
+		return errors.New("shuffle applies to multiple choice, multiple answers, fill-in-the-blank, matching and categorization questions")
+	}
+	if (set.MinWords != 0 || set.MaxWords != 0 || set.WordCount || set.SpellCheck || set.RichText != nil) && q.Type != Essay {
+		return errors.New("min_words, max_words, word_count, spell_check and rich_text apply to essay questions")
+	}
+	if set.MinWords < 0 || set.MaxWords < 0 || set.MaxWords != 0 && set.MaxWords < set.MinWords {
+		return fmt.Errorf("the word limit, %d to %d words, is not a range", set.MinWords, set.MaxWords)
+	}
+	if set.MaxFiles != 0 && q.Type != Upload {
+		return errors.New("max_files applies to file upload questions")
+	}
+	if set.MaxFiles < 0 {
+		return errors.New("max_files cannot be negative")
+	}
 	if len(set.AnswerPoints) == 0 {
 		return nil
 	}
-	if q.Type != Choice || isTrueFalse(q.Choices) {
+	if q.Type != Choice || trueFalse {
 		return errors.New("answer_points applies to multiple choice questions")
 	}
 	for letter, pts := range set.AnswerPoints {

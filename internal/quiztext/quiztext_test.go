@@ -276,7 +276,12 @@ func TestParseErrors(t *testing.T) {
 		"stray distractor":  "Quiz title: x\n1.  q\n*a) a\nb)  b\nDistractor: c\n",
 		"mixed types":       "Quiz title: x\n1.  q\nMatch: a -> b\n1)  c\n",
 		"points on include": "Quiz title: x\nPoints: 2\nInclude: bank/a.question.md\n",
-		"unknown setting":   "Quiz title: x\n---\nshuffle: true\n---\n1.  q\n____\n",
+		"unknown setting":   "Quiz title: x\n---\nshuffled: true\n---\n1.  q\n*a) a\nb)  b\n",
+		"shuffle an essay":  "Quiz title: x\n---\nshuffle: true\n---\n1.  q\n____\n",
+		"shuffle an order":  "Quiz title: x\n---\nshuffle: false\n---\n1.  q\n1)  a\n2)  b\n",
+		"words of a choice": "Quiz title: x\n---\nmax_words: 10\n---\n1.  q\n*a) a\nb)  b\n",
+		"backward limit":    "Quiz title: x\n---\nmin_words: 10\nmax_words: 5\n---\n1.  q\n____\n",
+		"files of an essay": "Quiz title: x\n---\nmax_files: 2\n---\n1.  q\n____\n",
 		"bad scoring":       "Quiz title: x\n---\nscoring: most\n---\n1.  q\n[*] a\n[ ] b\n",
 		"scoring an essay":  "Quiz title: x\n---\nscoring: partial\n---\n1.  q\n____\n",
 		"points of true":    "Quiz title: x\n---\nanswer_points: {a: 1}\n---\n1.  q\n*a) True\nb)  False\n",
@@ -371,6 +376,34 @@ func masked(it newquiz.Item) string {
 	s := uuidRe.ReplaceAllString(string(data), "#")
 	s = regexp.MustCompile(`"generated_solutions":\[.*?\]\}\]`).ReplaceAllString(s, "")
 	return strings.Join(strings.Fields(strings.ReplaceAll(s, `\n`, " ")), " ")
+}
+
+// Essays and uploads as Canvas returns them convert to their settings, and
+// options the format cannot express keep the item verbatim.
+func TestConvertCanvasSettings(t *testing.T) {
+	essay := func(data map[string]any) newquiz.Item {
+		d := map[string]any{"essay": nil, "file_upload": false, "rce": true, "spell_check": false, "user_response": map[string]any{"value": map[string]any{}},
+			"word_count": false, "word_limit_enabled": true, "word_limit_max": 100, "word_limit_min": nil}
+		for k, v := range data {
+			d[k] = v
+		}
+		return newquiz.Item{EntryType: "Item", PointsPossible: 1, Entry: map[string]any{
+			"interaction_type_slug": "essay", "item_body": "<p>Explain.</p>", "interaction_data": d, "scoring_data": map[string]any{"value": ""},
+			"properties": map[string]any{"rich_content_editor": false, "show_word_count": false, "spell_check": false, "word_limit": true, "word_limit_max": 100, "word_limit_min": 0},
+		}}
+	}
+	upload := newquiz.Item{EntryType: "Item", PointsPossible: 1, Entry: map[string]any{
+		"interaction_type_slug": "file-upload", "item_body": "<p>Upload.</p>", "interaction_data": map[string]any{"files_count": "1", "restrict_count": false},
+		"properties": map[string]any{"allowed_types": "", "restrict_types": false}, "scoring_data": map[string]any{"value": ""},
+	}}
+	text, err := Convert(newquiz.File{Title: "Q", Items: []newquiz.Item{essay(nil), essay(map[string]any{"file_upload": true}), upload}})
+	if err != nil {
+		t.Fatal(err)
+	}
+	want := "---\nmax_words: 100\n---\n1.  Explain.\n____\n"
+	if s := string(text); !strings.Contains(s, want) || strings.Count(s, "```item") != 1 || !strings.Contains(s, "3.  Upload.\n^^^^\n") || strings.Contains(s, "max_files") {
+		t.Errorf("converted:\n%s", s)
+	}
 }
 
 func TestToMarkdown(t *testing.T) {
@@ -574,6 +607,34 @@ scoring: all-or-nothing
 4.  Match.
 Match: a -> x
 Match: b -> y
+
+---
+shuffle: true
+---
+5.  Pick one.
+*a) Right
+b)  Wrong
+
+---
+shuffle: true
+---
+6.  The [[select: *L1 | L2]] cache is the [[select: *smallest | largest]].
+
+---
+min_words: 50
+max_words: 200
+word_count: true
+spell_check: true
+rich_text: false
+---
+7.  Explain.
+____
+
+---
+max_files: 3
+---
+8.  Upload your traces.
+^^^^ zip
 `
 
 func TestBuildSettings(t *testing.T) {
@@ -596,6 +657,22 @@ func TestBuildSettings(t *testing.T) {
 	}
 	if got := entry(build(t, sample), 2)["scoring_algorithm"]; got != "PartialScore" {
 		t.Errorf("default multiple answers scoring = %v", got)
+	}
+
+	if got := entry(f, 4)["properties"]; !reflect.DeepEqual(got, map[string]any{"shuffle_rules": map[string]any{"choices": map[string]any{"shuffled": true, "to_lock": []any{}}}, "vary_points_by_answer": false}) {
+		t.Errorf("shuffled choice properties = %v", got)
+	}
+	dropdown := map[string]any{"children": map[string]any{"choices": map[string]any{"shuffled": true}}}
+	if got := entry(f, 5)["properties"]; !reflect.DeepEqual(got, map[string]any{"shuffle_rules": map[string]any{"blanks": map[string]any{"children": map[string]any{"0": dropdown, "1": dropdown}}}}) {
+		t.Errorf("shuffled dropdown properties = %v", got)
+	}
+	essay := entry(f, 6)["interaction_data"].(map[string]any)
+	if essay["word_limit_enabled"] != true || essay["word_limit_min"] != 50 || essay["word_limit_max"] != 200 ||
+		essay["word_count"] != true || essay["spell_check"] != true || essay["rce"] != false {
+		t.Errorf("essay data = %v", essay)
+	}
+	if got := entry(f, 7)["interaction_data"]; !reflect.DeepEqual(got, map[string]any{"files_count": 3, "restrict_count": true}) {
+		t.Errorf("upload data = %v", got)
 	}
 
 	// A question file's first --- block is its first question's.

@@ -220,7 +220,7 @@ canvas-sync adds, as extensions text2qti does not read:
 | Matching | `Match: L1 -> 1 ns` per pair, `Distractor: 1 s` for a wrong answer |
 | Categorization | `Category: Hardware` with its items on indented lines below, `Distractor: Coffee` for an item in no category |
 | Ordering | `1)`, `2)`, ... with the choices in their correct order; `Top label:` and `Bottom label:` |
-| Question settings | a `---` block of YAML before a question: `scoring:`, `answer_points:` (see below) |
+| Question settings | a `---` block of YAML before a question: `scoring:`, `answer_points:`, `shuffle:`, essay word limits, `max_files:` (see below) |
 | Question files | `Include: bank/caches/amat.question.md` (see below) |
 | Existing items | `Id: 1502689` before a question or text region |
 | Verbatim items | a ` ```item ` block holding a New Quizzes item as YAML |
@@ -254,7 +254,7 @@ answer, the only way Canvas scores them. Hot spot questions have no text
 form; keep them in ` ```item ` blocks.
 
 A `---` block of YAML just before a question (with its `Title:` and
-`Points:` lines) sets the question's scoring options, which are Canvas's:
+`Points:` lines) sets the question's options, which are Canvas's:
 
 ```text
 ---
@@ -273,12 +273,29 @@ scoring: all-or-nothing
 [*] L1D
 [ ] TLB
 [*] L2
+
+---
+max_words: 300
+word_count: true
+---
+3.  Explain write-back caching.
+____
 ```
 
 | Setting | Questions | Values |
 |---|---|---|
 | `scoring` | multiple answers, matching | `partial` (the default) or `all-or-nothing` |
 | `answer_points` | multiple choice | points by choice letter (`a` for the first choice, and so on); the correct choice is worth the question's points unless listed, the others nothing |
+| `shuffle` | multiple choice, multiple answers, fill-in-the-blank dropdowns, matching, categorization | `true` or `false`; unset, the quiz's `Shuffle answers:` option decides |
+| `min_words`, `max_words` | essay | a word limit, either end or both |
+| `word_count` | essay | `true` shows students a word count |
+| `spell_check` | essay | `true` turns on spell checking |
+| `rich_text` | essay | `false` gives a plain text box instead of the rich content editor |
+| `max_files` | file upload | the most files students may upload (unset, no limit) |
+
+`quiz convert` writes these settings back from Canvas. A question with an
+option they cannot express, such as choices locked in place, stays a
+` ```item ` block.
 
 A quiz's front matter is the `---` block on its first line, so a block for
 the first question follows the front matter. A question file has no front
