@@ -1,6 +1,7 @@
 package main
 
 import (
+	"errors"
 	"fmt"
 	"net/url"
 	"os"
@@ -31,7 +32,9 @@ and content in no module goes in unfiled/. Files (PDFs, images) are not
 downloaded; run "canvas-sync pull --files" for them. Without a URL, or
 without access, init writes a template to fill in.
 
-init does not run git init.`,
+init also writes a .gitattributes, unless there is one, that keeps large
+files such as PDFs, slides and videos in Git LFS. init does not run git
+init.`,
 		Example: `  canvas-sync init -C my-course https://canvas.example.edu/courses/123
   canvas-sync init -C my-course   # template only`,
 		Args: args(cobra.MaximumNArgs(1)),
@@ -79,6 +82,13 @@ init does not run git init.`,
 				return err
 			}
 			fmt.Fprintln(out, "wrote", cfgFile)
+			attrs := filepath.Join(a.dir, course.GitAttributesFile)
+			if _, err := os.Stat(attrs); errors.Is(err, os.ErrNotExist) {
+				if err := os.WriteFile(attrs, []byte(course.GitAttributes), 0o644); err != nil {
+					return err
+				}
+				fmt.Fprintln(out, "wrote", attrs)
+			}
 
 			cfg, err := course.Load(cfgFile)
 			if err != nil {

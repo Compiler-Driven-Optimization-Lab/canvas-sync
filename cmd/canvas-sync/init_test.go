@@ -89,6 +89,9 @@ func TestInitImportsCourse(t *testing.T) {
 	if _, err := os.Stat(filepath.Join(root, "modules", "week-1", "notes.pdf")); err == nil {
 		t.Error("init downloaded a file without pull --files")
 	}
+	if attrs, _ := os.ReadFile(filepath.Join(root, ".gitattributes")); !strings.Contains(string(attrs), "*.pdf filter=lfs diff=lfs merge=lfs -text") {
+		t.Errorf(".gitattributes =\n%s", attrs)
+	}
 
 	// A second init must not clobber the configuration.
 	if err := run(context.Background(), []string{"init", "-C", root}, &out, &out); err == nil {
