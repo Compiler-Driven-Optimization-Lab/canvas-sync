@@ -542,3 +542,23 @@ func num(v any) float64 {
 	}
 	return 0
 }
+
+// References returns the synced files a module file refers to: its items'
+// content and its prerequisites given as module files.
+func References(data []byte) (content, prerequisites []string, err error) {
+	f, err := parse(data)
+	if err != nil {
+		return nil, nil, err
+	}
+	for _, it := range f.Items {
+		if it.Content != "" {
+			content = append(content, it.Content)
+		}
+	}
+	for _, p := range f.Prerequisites {
+		if strings.Contains(p, "/") {
+			prerequisites = append(prerequisites, p)
+		}
+	}
+	return content, prerequisites, nil
+}

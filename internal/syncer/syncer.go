@@ -15,6 +15,7 @@ import (
 
 	"cdol-infra-canvas/internal/canvas"
 	"cdol-infra-canvas/internal/kind"
+	"cdol-infra-canvas/internal/modules"
 )
 
 type Change int
@@ -577,4 +578,64 @@ func matches(paths []string, p string) bool {
 		}
 	}
 	return false
+}
+
+// Check validates every local file offline, without contacting Canvas:
+// headers, Markdown rendering, quiz compilation, and that modules refer to
+// files that exist. It returns one error per problem.
+func (s *Syncer) Check() []error {
+	var problems []error
+	linkable := map[string]bool{} // files a module item can be
+	moduleSet := map[string]bool{}
+	type moduleFile struct {
+		path string
+		data []byte
+	}
+	var moduleFiles []moduleFile
+	for _, t := range s.Targets {
+		spec := t.Kind.Spec()
+		files, err := s.localFiles(t)
+		if err != nil {
+			problems = append(problems, err)
+			continue
+		}
+		ignored, _ := s.ignored(files)
+		for _, p := range files {
+			if ignored[p] {
+				continue
+			}
+			data, err := s.load(p, t.Kind)
+			if err == nil {
+				_, err = t.Kind.Check(data)
+			}
+			if err != nil {
+				problems = append(problems, fmt.Errorf("%s: %w", p, err))
+				continue
+			}
+			if spec.ModuleType != "" {
+				linkable[p] = true
+			}
+			if spec.Key == "modules" {
+				moduleSet[p] = true
+				moduleFiles = append(moduleFiles, moduleFile{p, data})
+			}
+		}
+	}
+	for _, m := range moduleFiles {
+		content, prereqs, err := modules.References(m.data)
+		if err != nil {
+			continue // reported above
+		}
+		for _, c := range content {
+			if !linkable[c] {
+				problems = append(problems, fmt.Errorf("%s: item %s is not a synced file that a module can list", m.path, c))
+			}
+		}
+		for _, p := range prereqs {
+			if !moduleSet[p] {
+				problems = append(problems, fmt.Errorf("%s: prerequisite %s is not a module file", m.path, p))
+			}
+		}
+	}
+	return problems
 }

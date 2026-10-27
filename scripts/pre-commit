@@ -1,0 +1,6 @@
+#!/bin/sh
+# Git pre-commit hook for course repositories: refuses commits whose files
+# canvas-sync cannot read. Install it from the course repository with
+#   ln -s /path/to/canvas-sync/scripts/pre-commit .git/hooks/pre-commit
+# It needs canvas-sync on PATH, and no token.
+exec canvas-sync check

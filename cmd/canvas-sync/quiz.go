@@ -15,7 +15,6 @@ import (
 	"cdol-infra-canvas/internal/newquiz"
 	"cdol-infra-canvas/internal/quiztext"
 	"cdol-infra-canvas/internal/render"
-	"cdol-infra-canvas/internal/syncer"
 )
 
 func (a *app) quizCmd() *cobra.Command {
@@ -216,7 +215,8 @@ func (a *app) quizRenderer() (kind.Renderer, error) {
 }
 
 // replaceQuiz writes name.md beside name.yml, removes the .yml, and moves
-// the quiz's sync state to the .md so that it stays linked to its quiz.
+// the quiz's sync state and module items to the .md so that it stays
+// linked to its quiz.
 func (a *app) replaceQuiz(cmd *cobra.Command, file string, text []byte) error {
 	if !strings.HasSuffix(file, ".yml") {
 		return fmt.Errorf("%s: --write converts .yml files", file)
@@ -228,25 +228,11 @@ func (a *app) replaceQuiz(cmd *cobra.Command, file string, text []byte) error {
 	if err := os.WriteFile(md, text, 0o644); err != nil {
 		return err
 	}
-	paths, err := a.relPaths([]string{file, md})
-	if err != nil {
+	if err := a.relink(cmd, file, md); err != nil {
 		return err
-	}
-	statePath := filepath.Join(a.dir, syncer.StateFile)
-	state, err := syncer.LoadState(statePath)
-	if err != nil {
-		return err
-	}
-	if e, ok := state.Entries[paths[0]]; ok {
-		delete(state.Entries, paths[0])
-		state.Entries[paths[1]] = e
-		if err := state.Save(statePath); err != nil {
-			return err
-		}
 	}
 	if err := os.Remove(file); err != nil {
 		return err
 	}
-	fmt.Fprintf(cmd.ErrOrStderr(), "converted %s to %s\n", file, md)
 	return nil
 }
