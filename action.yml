@@ -1,0 +1,46 @@
+name: canvas-sync
+description: Publish a course repository to Canvas with canvas-sync.
+inputs:
+  canvas-token:
+    description: Canvas API access token; pass a secret.
+    required: true
+  directory:
+    description: Course repository root, which holds course.yml.
+    default: "."
+  dry-run:
+    description: Preview the push without changing Canvas (for pull requests).
+    default: "false"
+  force:
+    description: Overwrite edits made in Canvas; the repository is the source of truth.
+    default: "true"
+  prune:
+    description: Delete Canvas objects whose files were deleted.
+    default: "false"
+  commit:
+    description: Commit and push the sync state that push writes. Needs "contents write" permission.
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - uses: actions/setup-go@v5
+      with:
+        go-version-file: ${{ github.action_path }}/go.mod
+        cache-dependency-path: ${{ github.action_path }}/go.sum
+    - name: Build canvas-sync
+      shell: sh
+      working-directory: ${{ github.action_path }}
+      run: go build -o "$RUNNER_TEMP/canvas-sync" ./cmd/canvas-sync
+    - name: Sync with Canvas
+      shell: sh
+      run: ${{ github.action_path }}/scripts/ci-sync.sh
+      env:
+        CANVAS_TOKEN: ${{ inputs.canvas-token }}
+        CANVAS_SYNC_BIN: ${{ runner.temp }}/canvas-sync
+        CANVAS_SYNC_DIR: ${{ inputs.directory }}
+        CANVAS_SYNC_DRY_RUN: ${{ inputs.dry-run }}
+        CANVAS_SYNC_FORCE: ${{ inputs.force }}
+        CANVAS_SYNC_PRUNE: ${{ inputs.prune }}
+        CANVAS_SYNC_COMMIT: ${{ inputs.commit }}
+        CANVAS_SYNC_BRANCH: ${{ github.ref_name }}
+        CANVAS_SYNC_GIT_NAME: github-actions[bot]
+        CANVAS_SYNC_GIT_EMAIL: 41898282+github-actions[bot]@users.noreply.github.com

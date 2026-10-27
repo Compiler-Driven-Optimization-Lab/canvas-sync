@@ -1,0 +1,13 @@
+# .gitlab-ci.yml in a course repository. Set CANVAS_TOKEN (masked) and
+# CANVAS_SYNC_PUSH_TOKEN (a project access token with write_repository, so
+# that the sync state can be committed back) under Settings > CI/CD >
+# Variables.
+include:
+  # As a CI/CD component, if canvas-sync is published to the catalog:
+  #   - component: $CI_SERVER_FQDN/GROUP/canvas-sync/canvas-sync@main
+  # Or straight from the project:
+  - project: GROUP/canvas-sync
+    ref: main
+    file: templates/canvas-sync.yml
+    inputs:
+      tool-repository: https://gitlab.example.com/GROUP/canvas-sync.git

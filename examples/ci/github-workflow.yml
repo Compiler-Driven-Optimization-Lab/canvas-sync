@@ -1,0 +1,25 @@
+# .github/workflows/canvas.yml in a course repository: previews the Canvas
+# changes on pull requests and publishes them when main changes.
+name: Canvas
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+# One sync at a time, so that two pushes do not race to record state.
+concurrency: canvas
+
+jobs:
+  canvas:
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # to commit .canvas-state.json back
+    steps:
+      - uses: actions/checkout@v4
+      # Replace OWNER/canvas-sync with where this repository is hosted, and
+      # pin a tag or commit.
+      - uses: OWNER/canvas-sync@main
+        with:
+          canvas-token: ${{ secrets.CANVAS_TOKEN }}
+          dry-run: ${{ github.event_name == 'pull_request' }}
