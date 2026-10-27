@@ -17,6 +17,8 @@ jobs:
       contents: write # to commit .canvas-state.json back
     steps:
       - uses: actions/checkout@v4
+        with:
+          lfs: true # files kept in Git LFS (see the course's .gitattributes)
       # Replace OWNER/canvas-sync with where this repository is hosted, and
       # pin a tag or commit.
       - uses: OWNER/canvas-sync@main

@@ -31,6 +31,12 @@ spec:
     CANVAS_SYNC_PRUNE: $[[ inputs.prune ]]
     CANVAS_SYNC_BIN: /usr/local/bin/canvas-sync
   before_script:
+    # Course repositories that keep files in Git LFS need git-lfs to fetch
+    # them; the golang image lacks it.
+    - |
+      if grep -qs "filter=lfs" "$CANVAS_SYNC_DIR/.gitattributes" && ! git lfs version >/dev/null 2>&1; then
+        apt-get update -qq && apt-get install -y -qq git-lfs >/dev/null
+      fi
     - git clone --quiet --depth 1 --branch "$[[ inputs.tool-ref ]]" "$[[ inputs.tool-repository ]]" /tmp/canvas-sync
     - (cd /tmp/canvas-sync && go build -o "$CANVAS_SYNC_BIN" ./cmd/canvas-sync)
 

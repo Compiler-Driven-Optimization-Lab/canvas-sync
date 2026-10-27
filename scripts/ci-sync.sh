@@ -21,6 +21,16 @@ dir=${CANVAS_SYNC_DIR:-.}
 flags=""
 [ "${CANVAS_SYNC_PRUNE:-false}" = true ] && flags="$flags --prune"
 
+# Files kept in Git LFS are pointers until fetched, and canvas-sync will
+# not upload a pointer. Fetch them when the repository uses LFS.
+if grep -qs "filter=lfs" "$dir/.gitattributes"; then
+	if ! git lfs version >/dev/null 2>&1; then
+		echo "canvas-sync: the repository keeps files in Git LFS, but git-lfs is not installed" >&2
+		exit 1
+	fi
+	git -C "$dir" lfs pull
+fi
+
 "$bin" -C "$dir" status
 
 if [ "${CANVAS_SYNC_DRY_RUN:-false}" = true ]; then
