@@ -139,7 +139,7 @@ func TestExportEveryType(t *testing.T) {
 		"5": {`<equalRounded roundingMode="significantFigures" figures="4">`},
 		"6": {`<gte>`, `<lte>`, "<value>5</value>"},
 		"7": {`<textEntryInteraction responseIdentifier="RESPONSE_1"`, `<inlineChoiceInteraction responseIdentifier="RESPONSE_2" shuffle="false">`,
-			`<inlineChoice identifier=`, `<stringMatch caseSensitive="false">`, `pattern=".*[hH][iI][tT][sS].*"`, "0.25"},
+			`<inlineChoice identifier="LRU">LRU</inlineChoice>`, `<stringMatch caseSensitive="false">`, `pattern=".*[hH][iI][tT][sS].*"`, "0.25"},
 		"8": {`<rubricBlock view="scorer">`, `<extendedTextInteraction`, "bus cycles"},
 		"9": {`baseType="file"`, `<uploadInteraction responseIdentifier="RESPONSE"/>`},
 		"10": {`<templateDeclaration identifier="F"`, `<randomFloat min="0.00" max="1.00"/>`, `<randomInteger min="1" max="100"/>`,
@@ -162,12 +162,17 @@ func TestExportEveryType(t *testing.T) {
 		t.Errorf("warnings = %q", p.Warnings)
 	}
 	test := string(p.Files["assessment.xml"])
-	for _, want := range []string{`<rubricBlock view="candidate"><div><p>Answer <b>every</b> question.</p></div></rubricBlock>`, `<assessmentItemRef identifier="item-10" href="items/item-10.xml"/>`} {
+	for _, want := range []string{`<rubricBlock view="candidate"><div><p>Answer <b>every</b> question.</p></div></rubricBlock>`, `<assessmentItemRef identifier="item-10" href="items/item-10.xml">`,
+		`<weight identifier="WEIGHT" value="1"/>`, `visible="false"`} {
 		if !strings.Contains(test, want) {
 			t.Errorf("test lacks %s:\n%s", want, test)
 		}
 	}
-	if m := string(p.Files["imsmanifest.xml"]); !strings.Contains(m, `type="imsqti_test_xmlv2p1"`) || strings.Count(m, `type="imsqti_item_xmlv2p1"`) != 13 {
+	m := string(p.Files["imsmanifest.xml"])
+	if !strings.Contains(m, `type="imsqti_test_xmlv2p1"`) || strings.Count(m, `type="imsqti_item_xmlv2p1"`) != 13 ||
+		!strings.Contains(m, `<interactionType>textEntryInteraction</interactionType>`) ||
+		strings.Count(m, `<interactionType>orderInteraction</interactionType>`) != 2 ||
+		strings.Count(m, `<qtiMetadata xmlns="http://www.imsglobal.org/xsd/imsqti_v2p1">`) != 1 {
 		t.Errorf("manifest:\n%s", m)
 	}
 

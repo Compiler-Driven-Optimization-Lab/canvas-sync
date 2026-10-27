@@ -368,10 +368,23 @@ ignoring case), regular expressions XML Schema patterns cannot express
 left for a grader), restricted upload types, and item-bank entries (left
 out).
 
-Canvas's own QTI 2.1 import reads only choice questions, turning text
-entry questions into essays and dropping fill-in-the-blank ones, so to move
-a quiz into another Canvas course use `quiz export` and text2qti (QTI 1.2),
-or push the quiz file to that course.
+The package also carries what Canvas's own importer reads: each item's
+points as the `weight` of its `assessmentItemRef`, and each item's
+interactions in the manifest's `qtiMetadata`. Imported into Canvas (a
+QTI content migration, tested against the sandbox), a package gives:
+
+| Question | Imported as a New Quiz | Imported as a classic quiz |
+|---|---|---|
+| multiple choice, true/false, multiple answers, essay | the same | the same (true/false as multiple choice) |
+| matching, ordering | the same | matching (ordering as positions 1, 2, ... matched to the choices) |
+| categorization | matching, items to categories | matching |
+| numeric, fill in the blank, formula | essay: New Quizzes reads text entry as an essay, even IMS's own conformance item | fill in the blank, with the exact answer (formula with none) |
+| file upload | left out | an error: Canvas's importer does not support it |
+| points per answer | all or nothing | all or nothing |
+
+To copy a quiz into another Canvas course, push the quiz file to that
+course instead: that keeps every question type. The QTI 2.1 package is
+for other assessment systems.
 
 ### Modules
 

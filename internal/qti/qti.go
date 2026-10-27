@@ -42,6 +42,7 @@ const (
 	ns          = "http://www.imsglobal.org/xsd/imsqti_v2p1"
 	xsi         = "http://www.w3.org/2001/XMLSchema-instance"
 	schema      = "http://www.imsglobal.org/xsd/imsqti_v2p1 http://www.imsglobal.org/xsd/qti/qtiv2p1/imsqti_v2p1.xsd"
+	metadataNS  = "http://www.imsglobal.org/xsd/imsqti_metadata_v2p1"
 	cpNS        = "http://www.imsglobal.org/xsd/imscp_v1p1"
 	cpSchema    = "http://www.imsglobal.org/xsd/imscp_v1p1 http://www.imsglobal.org/xsd/imscp_v1p1.xsd"
 	itemType    = "imsqti_item_xmlv2p1"
@@ -99,14 +100,19 @@ func Export(f newquiz.File, opts Options) (*Package, error) {
 		file := itemsFolder + "/" + id + ".xml"
 		p.Files[file] = document(item)
 		itemFiles = append(itemFiles, file)
-		refs = append(refs, el("assessmentItemRef", "identifier", id, "href", file))
-		resources = append(resources, el("resource", "identifier", id, "type", itemType, "href", file).add(el("file", "href", file)))
+		// Canvas's importer takes a question's points from its weight.
+		refs = append(refs, el("assessmentItemRef", "identifier", id, "href", file).add(
+			el("weight", "identifier", "WEIGHT", "value", num(it.PointsPossible))))
+		resources = append(resources, el("resource", "identifier", id, "type", itemType, "href", file).add(
+			metadata(item), el("file", "href", file)))
 	}
 	if n == 0 {
 		return nil, fmt.Errorf("the quiz has no questions to export")
 	}
 
-	section := el("assessmentSection", "identifier", "section-1", "title", f.Title, "visible", "true")
+	// Invisible: the section only groups the items, and Canvas's importer
+	// would make a visible section's title a question of its own.
+	section := el("assessmentSection", "identifier", "section-1", "title", f.Title, "visible", "false")
 	if strings.TrimSpace(plain(f.Instructions)) != "" {
 		c := &converter{base: base, warnings: &p.Warnings, where: "instructions"}
 		section.add(el("rubricBlock", "view", "candidate").add(raw(div(c.convert(f.Instructions)))))
@@ -135,6 +141,39 @@ func Export(f newquiz.File, opts Options) (*Package, error) {
 	)
 	p.Files["imsmanifest.xml"] = document(manifest)
 	return p, nil
+}
+
+// metadata describes an item for the manifest: its interactions, in QTI's
+// metadata (qtiMetadata). Canvas's importer reads the interaction type
+// only from the QTI namespace itself and recognizes ordering questions
+// only from it, so an ordering item's is written there too.
+func metadata(item *node) *node {
+	var types []string
+	var walk func(n *node)
+	walk = func(n *node) {
+		if strings.HasSuffix(n.name, "Interaction") && !slices.Contains(types, n.name) {
+			types = append(types, n.name)
+		}
+		for _, k := range n.kids {
+			if k, ok := k.(*node); ok {
+				walk(k)
+			}
+		}
+	}
+	walk(item)
+	md := el("metadata")
+	if len(types) == 0 {
+		return md
+	}
+	qm := el("qtiMetadata", "xmlns", metadataNS)
+	for _, t := range types {
+		qm.add(el("interactionType").add(text(t)))
+	}
+	md.add(qm)
+	if slices.Equal(types, []string{"orderInteraction"}) {
+		md.add(el("qtiMetadata", "xmlns", ns).add(el("interactionType").add(text("orderInteraction"))))
+	}
+	return md
 }
 
 // Zip writes the package as a zip archive, manifest first.
@@ -684,7 +723,8 @@ func blanks(q *item, data map[string]any, scoring []any, points float64, c *conv
 			in := el("inlineChoiceInteraction", "responseIdentifier", resp, "shuffle", "false")
 			choices, _ := field(d, "choices").([]any)
 			for _, ch := range choices {
-				in.add(el("inlineChoice", "identifier", ids.get("choice", str(field(ch, "id")))).add(text(plain(str(field(ch, "item_body"))))))
+				label := plain(str(field(ch, "item_body")))
+				in.add(el("inlineChoice", "identifier", ids.named("choice", str(field(ch, "id")), label)).add(text(label)))
 			}
 			correct := ids.get("choice", str(sd["value"]))
 			q.responses = append(q.responses, el("responseDeclaration", "identifier", resp, "cardinality", "single", "baseType", "identifier").add(
@@ -840,6 +880,24 @@ func div(content string) string {
 type identifiers map[string]string
 
 var ncName = regexp.MustCompile(`^[A-Za-z_][A-Za-z0-9_.-]*$`)
+
+// named is get, but uses name itself when it is a valid identifier not yet
+// taken. Canvas's importer reads a dropdown in a question that also has
+// text blanks as a text blank, whose answer is the correct identifier.
+func (ids identifiers) named(prefix, canvasID, name string) string {
+	if id, ok := ids[canvasID]; ok {
+		return id
+	}
+	taken := false
+	for _, id := range ids {
+		taken = taken || id == name
+	}
+	if ncName.MatchString(name) && !taken {
+		ids[canvasID] = name
+		return name
+	}
+	return ids.get(prefix, canvasID)
+}
 
 func (ids identifiers) get(prefix, canvasID string) string {
 	if id, ok := ids[canvasID]; ok {
