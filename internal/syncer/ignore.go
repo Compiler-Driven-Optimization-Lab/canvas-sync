@@ -53,3 +53,31 @@ func (s *Syncer) ignored(paths []string) (map[string]bool, error) {
 	}
 	return set, nil
 }
+
+// attributes returns the values of git attributes (see gitattributes) set
+// for each of paths: by path, the attributes that are set to a value or
+// set bare ("set"). Outside a git repository it returns nothing.
+func (s *Syncer) attributes(paths, names []string) (map[string]map[string]string, error) {
+	if len(paths) == 0 || len(names) == 0 || s.noGit {
+		return nil, nil
+	}
+	cmd := exec.Command("git", append([]string{"-C", s.Root, "check-attr", "-z", "--stdin"}, names...)...)
+	cmd.Stdin = strings.NewReader(strings.Join(paths, "\x00") + "\x00")
+	out, err := cmd.Output()
+	if err != nil {
+		return nil, nil // no git repository: no attributes
+	}
+	fields := strings.Split(string(out), "\x00")
+	attrs := map[string]map[string]string{}
+	for i := 0; i+2 < len(fields); i += 3 {
+		p, name, value := fields[i], fields[i+1], fields[i+2]
+		if value == "unspecified" || value == "unset" {
+			continue
+		}
+		if attrs[p] == nil {
+			attrs[p] = map[string]string{}
+		}
+		attrs[p][name] = value
+	}
+	return attrs, nil
+}

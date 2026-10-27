@@ -23,6 +23,9 @@ type Entry struct {
 	ID      string `json:"id"`
 	Hash    string `json:"hash"`
 	Version string `json:"version"`
+	// Content is the hash of a Located kind's file contents, when Hash
+	// also covers its attributes, so that push uploads only new contents.
+	Content string `json:"content,omitempty"`
 }
 
 type State struct {

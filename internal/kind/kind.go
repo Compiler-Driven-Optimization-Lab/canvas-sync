@@ -213,8 +213,24 @@ type Includer interface {
 // them with PushAt, matches untracked files to Canvas objects by path
 // rather than title, and treats a file whose path differs from its
 // object's (Remote.Path) as modified, so that push moves the object.
+//
+// Their settings are git attributes of their files (in .gitattributes),
+// named by Attributes, so that a pattern can set them for many files.
 type Located interface {
-	PushAt(ctx context.Context, c *canvas.Client, course, id, path string, data []byte) (Pushed, error)
+	PushAt(ctx context.Context, c *canvas.Client, course string, f LocatedFile) (Pushed, error)
+	// Attributes names the git attributes that hold an object's settings.
+	Attributes() []string
+	// CheckAttributes validates a file's attributes, by name; unset ones
+	// are absent.
+	CheckAttributes(attrs map[string]string) error
+}
+
+// LocatedFile is a file of a Located kind to push.
+type LocatedFile struct {
+	ID    string            // the object's, empty to create one
+	Path  string            // the file's repository path
+	Data  []byte            // the file's contents; nil when unchanged since the last push
+	Attrs map[string]string // its settings, see Located.Attributes
 }
 
 // FileLinker resolves a link to a file of the repository, given by its

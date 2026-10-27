@@ -11,6 +11,15 @@
 // Canvas replaces a file's contents by uploading a new file over it, which
 // gets a new ID; Canvas points module items and links at the new file, and
 // the syncer re-renders the pages that link to it.
+//
+// Who can see a file is set with git attributes, in .gitattributes:
+//
+//	modules/*/solutions/** canvas-access=hidden
+//	modules/week-5/*.pdf   canvas-unlock-at=2026-11-02T08:00:00-07:00
+//
+// canvas-access is published (the default), hidden (only through links
+// to it) or unpublished; canvas-unlock-at and canvas-lock-at are times
+// (RFC 3339) when students can start and stop seeing it.
 package files
 
 import (
@@ -18,6 +27,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"time"
 	"mime"
 	"net/http"
 	"net/url"
@@ -102,10 +112,75 @@ func remote(o canvas.Object, folder string) kind.Remote {
 	return kind.Remote{ID: str(o["id"]), Title: p, Slug: name, Path: p, Version: version(o)}
 }
 
-// version changes with a file's contents and place. Not updated_at: Canvas
-// touches that after the upload and when content links to the file.
+// version changes with a file's contents, place and access. Not
+// updated_at: Canvas touches that after the upload and when content links
+// to the file.
 func version(o canvas.Object) string {
-	return kind.Hash([]byte(fmt.Sprint(o["modified_at"], "|", o["size"], "|", o["folder_id"], "|", o["display_name"])))
+	return kind.Hash([]byte(fmt.Sprint(o["modified_at"], "|", o["size"], "|", o["folder_id"], "|", o["display_name"],
+		"|", o["locked"], "|", o["hidden"], "|", o["lock_at"], "|", o["unlock_at"])))
+}
+
+// The git attributes that set a file's access.
+const (
+	AccessAttr   = "canvas-access"
+	UnlockAtAttr = "canvas-unlock-at"
+	LockAtAttr   = "canvas-lock-at"
+)
+
+func (Kind) Attributes() []string {
+	return []string{AccessAttr, UnlockAtAttr, LockAtAttr}
+}
+
+func (Kind) CheckAttributes(attrs map[string]string) error {
+	switch v := attrs[AccessAttr]; v {
+	case "", "published", "hidden", "unpublished":
+	default:
+		return fmt.Errorf("%s is published, hidden or unpublished, not %q", AccessAttr, v)
+	}
+	for _, name := range []string{UnlockAtAttr, LockAtAttr} {
+		if v, ok := attrs[name]; ok {
+			if _, err := time.Parse(time.RFC3339, v); err != nil {
+				return fmt.Errorf("%s: %q is not a time like 2026-11-02T08:00:00-07:00", name, v)
+			}
+		}
+	}
+	return nil
+}
+
+// access returns the file settings attrs give, as the API takes them.
+func access(attrs map[string]string) map[string]any {
+	when := func(name string) any {
+		if v, ok := attrs[name]; ok {
+			t, _ := time.Parse(time.RFC3339, v)
+			return t.UTC().Format(time.RFC3339)
+		}
+		return nil
+	}
+	return map[string]any{
+		"locked":    attrs[AccessAttr] == "unpublished",
+		"hidden":    attrs[AccessAttr] == "hidden",
+		"unlock_at": when(UnlockAtAttr),
+		"lock_at":   when(LockAtAttr),
+	}
+}
+
+// sameAccess reports whether a Canvas file has the settings want.
+func sameAccess(f canvas.Object, want map[string]any) bool {
+	for k, v := range want {
+		have := f[k]
+		if t, ok := have.(string); ok {
+			if parsed, err := time.Parse(time.RFC3339, t); err == nil {
+				have = parsed.UTC().Format(time.RFC3339)
+			}
+		}
+		if have == false && v == false || have == nil && v == nil {
+			continue
+		}
+		if fmt.Sprint(have) != fmt.Sprint(v) {
+			return false
+		}
+	}
+	return true
 }
 
 func (Kind) Fetch(ctx context.Context, c *canvas.Client, course, id string) ([]byte, error) {
@@ -125,16 +200,21 @@ func (Kind) Push(ctx context.Context, c *canvas.Client, course, id string, data 
 }
 
 // PushAt uploads a file to the folder its path gives, over the file that
-// is there. A tracked file that has moved is moved in Canvas first, so
-// that it keeps its module items.
-func (k Kind) PushAt(ctx context.Context, c *canvas.Client, course, id, p string, data []byte) (kind.Pushed, error) {
-	folder, name := Folder(p), path.Base(p)
+// is there, and sets its access. A tracked file that has moved is moved in
+// Canvas first, so that it keeps its module items; one whose contents are
+// unchanged is not uploaded again.
+func (k Kind) PushAt(ctx context.Context, c *canvas.Client, course string, f kind.LocatedFile) (kind.Pushed, error) {
+	if err := k.CheckAttributes(f.Attrs); err != nil {
+		return kind.Pushed{}, err
+	}
+	folder, name := Folder(f.Path), path.Base(f.Path)
+	id, data := f.ID, f.Data
 	if id != "" {
 		current, err := c.Get(ctx, "/api/v1/files/"+url.PathEscape(id))
 		var apiErr *canvas.Error
 		switch {
 		case errors.As(err, &apiErr) && apiErr.Status == http.StatusNotFound:
-			// Deleted in Canvas: upload it anew.
+			id = "" // deleted in Canvas: upload it anew
 		case err != nil:
 			return kind.Pushed{}, err
 		default:
@@ -143,15 +223,27 @@ func (k Kind) PushAt(ctx context.Context, c *canvas.Client, course, id, p string
 			}
 		}
 	}
-	f, err := c.Upload(ctx, course, folder, name, contentType(name, data), data)
-	if err != nil {
-		return kind.Pushed{}, err
+	if id == "" || data != nil {
+		if data == nil {
+			return kind.Pushed{}, errors.New("the file's contents are needed to upload it")
+		}
+		up, err := c.Upload(ctx, course, folder, name, contentType(name, data), data)
+		if err != nil {
+			return kind.Pushed{}, err
+		}
+		id = str(up["id"])
 	}
 	// The upload's reply lacks modified_at, which the version needs.
-	if f, err = c.Get(ctx, "/api/v1/files/"+url.PathEscape(str(f["id"]))); err != nil {
-		return kind.Pushed{}, err
+	file, err := c.Get(ctx, "/api/v1/files/"+url.PathEscape(id))
+	if err != nil {
+		return kind.Pushed{Remote: kind.Remote{ID: id}}, err
 	}
-	return kind.Pushed{Remote: remote(f, folder)}, nil
+	if want := access(f.Attrs); !sameAccess(file, want) {
+		if file, err = c.Put(ctx, "/api/v1/files/"+url.PathEscape(id), want); err != nil {
+			return kind.Pushed{Remote: kind.Remote{ID: id}}, err
+		}
+	}
+	return kind.Pushed{Remote: remote(file, folder)}, nil
 }
 
 // move puts a Canvas file in folder under name, when it is elsewhere.

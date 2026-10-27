@@ -35,3 +35,29 @@ func TestCheckRejectsLFSPointers(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestAccessAttributes(t *testing.T) {
+	k := Kind{}
+	for _, ok := range []map[string]string{nil, {AccessAttr: "hidden"}, {AccessAttr: "unpublished", UnlockAtAttr: "2026-11-02T08:00:00-07:00"}} {
+		if err := k.CheckAttributes(ok); err != nil {
+			t.Errorf("CheckAttributes(%v) = %v", ok, err)
+		}
+	}
+	for _, bad := range []map[string]string{{AccessAttr: "secret"}, {AccessAttr: "set"}, {LockAtAttr: "next week"}} {
+		if err := k.CheckAttributes(bad); err == nil {
+			t.Errorf("CheckAttributes(%v) passed", bad)
+		}
+	}
+	want := access(map[string]string{AccessAttr: "hidden", UnlockAtAttr: "2026-11-02T08:00:00-07:00"})
+	if want["hidden"] != true || want["locked"] != false || want["unlock_at"] != "2026-11-02T15:00:00Z" || want["lock_at"] != nil {
+		t.Errorf("access = %v", want)
+	}
+	canvas := map[string]any{"hidden": true, "locked": false, "unlock_at": "2026-11-02T15:00:00Z", "lock_at": nil}
+	if !sameAccess(canvas, want) {
+		t.Error("sameAccess is false for the same settings")
+	}
+	canvas["hidden"] = false
+	if sameAccess(canvas, want) {
+		t.Error("sameAccess is true for different settings")
+	}
+}

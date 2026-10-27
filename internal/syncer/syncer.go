@@ -64,7 +64,11 @@ type Item struct {
 	Change Change
 
 	local  []byte       // contents to push (rendered for Markdown); nil when absent or not read
-	hash   string       // hash of local
+	hash   string       // hash of local, and of attrs when there are any
+	// content is the hash of local alone, and attrs the settings of a
+	// Located kind's file (see kind.Located).
+	content string
+	attrs   map[string]string
 	remote *kind.Remote // nil when absent from Canvas
 	order  int          // the target's position, the order items are synced in
 }
@@ -315,13 +319,20 @@ func (s *Syncer) targetStatus(t kind.Target, remotes []kind.Remote, files []stri
 	if err != nil {
 		return nil, err
 	}
+	located, isLocated := t.Kind.(kind.Located)
+	var attrs map[string]map[string]string
+	if isLocated {
+		if attrs, err = s.attributes(files, located.Attributes()); err != nil {
+			return nil, err
+		}
+	}
 	var items []Item
 	onDisk := map[string]bool{}
 	for _, p := range files {
 		if ignored[p] {
 			continue
 		}
-		it := Item{Path: p, Target: t}
+		it := Item{Path: p, Target: t, attrs: attrs[p]}
 		if h, ok := s.lfs[p]; ok && spec.Assets {
 			it.hash = h // read only to upload
 		} else {
@@ -330,6 +341,10 @@ func (s *Syncer) targetStatus(t kind.Target, remotes []kind.Remote, files []stri
 				return nil, fmt.Errorf("%s: %w", p, err)
 			}
 			it.local, it.hash = data, kind.Hash(data)
+		}
+		it.content = it.hash
+		if len(it.attrs) > 0 {
+			it.hash = kind.Hash([]byte(it.content + "\n" + canonical(it.attrs)))
 		}
 		onDisk[p] = true
 		e := s.state.Entries[p]
@@ -343,7 +358,6 @@ func (s *Syncer) targetStatus(t kind.Target, remotes []kind.Remote, files []stri
 			s.refs[p] = ref(t.Kind, e.ID, it.remote.Slug)
 		}
 		localChanged := it.hash != e.Hash
-		_, located := t.Kind.(kind.Located)
 		switch {
 		case it.remote == nil:
 			it.Change = RemoteDeleted
@@ -353,7 +367,7 @@ func (s *Syncer) targetStatus(t kind.Target, remotes []kind.Remote, files []stri
 			it.Change = LocalModified
 		case it.remote.Version != e.Version:
 			it.Change = RemoteModified
-		case located && it.remote.Path != p:
+		case isLocated && it.remote.Path != p:
 			// Moved locally, so push moves it in Canvas.
 			it.Change = LocalModified
 		}
@@ -841,10 +855,21 @@ func (s *Syncer) push(ctx context.Context, it Item, id string) error {
 		}
 		it.local = data
 	}
-	if err := s.read(&it); err != nil {
-		return err
+	// A Located kind's unchanged contents are not read or sent again.
+	e := s.state.Entries[it.Path]
+	sameContent := isLocated && id != "" && e != nil && e.ID == id && it.content != "" &&
+		(e.Content == it.content || e.Content == "" && e.Hash == it.content)
+	if !sameContent {
+		if err := s.read(&it); err != nil {
+			return err
+		}
 	}
-	if _, err := k.Check(it.local); err != nil {
+	if isLocated {
+		if err := located.CheckAttributes(it.attrs); err != nil {
+			return fmt.Errorf("%s: %w", it.Path, err)
+		}
+	}
+	if _, err := k.Check(it.local); err != nil && !sameContent {
 		return fmt.Errorf("%s: %w", it.Path, err)
 	}
 	if id == "" {
@@ -859,7 +884,11 @@ func (s *Syncer) push(ctx context.Context, it Item, id string) error {
 	var res kind.Pushed
 	var err error
 	if isLocated {
-		res, err = located.PushAt(ctx, s.Client, s.CourseID, id, it.Path, it.local)
+		var data []byte
+		if !sameContent {
+			data = it.local
+		}
+		res, err = located.PushAt(ctx, s.Client, s.CourseID, kind.LocatedFile{ID: id, Path: it.Path, Data: data, Attrs: it.attrs})
 	} else {
 		res, err = k.Push(ctx, s.Client, s.CourseID, id, it.local)
 	}
@@ -887,7 +916,14 @@ func (s *Syncer) push(ctx context.Context, it Item, id string) error {
 		}
 		pushed = res.Data
 	}
-	s.state.Entries[it.Path] = &Entry{Kind: k.Spec().Key, ID: res.ID, Hash: kind.Hash(pushed), Version: res.Version}
+	entry := &Entry{Kind: k.Spec().Key, ID: res.ID, Hash: kind.Hash(pushed), Version: res.Version}
+	if isLocated {
+		entry.Hash = it.hash
+		if len(it.attrs) > 0 {
+			entry.Content = it.content
+		}
+	}
+	s.state.Entries[it.Path] = entry
 	s.refs[it.Path] = ref(k, res.ID, res.Slug)
 	return s.saveState()
 }
@@ -939,14 +975,39 @@ func (s *Syncer) pull(ctx context.Context, it Item) error {
 	if err != nil {
 		return fmt.Errorf("%s: %w", it.Path, err)
 	}
-	s.state.Entries[it.Path] = &Entry{
+	entry := &Entry{
 		Kind:    k.Spec().Key,
 		ID:      it.ID,
 		Hash:    kind.Hash(loaded),
 		Version: it.remote.Version,
 	}
+	if located, ok := k.(kind.Located); ok {
+		attrs, err := s.attributes([]string{it.Path}, located.Attributes())
+		if err != nil {
+			return err
+		}
+		if a := attrs[it.Path]; len(a) > 0 {
+			entry.Content = entry.Hash
+			entry.Hash = kind.Hash([]byte(entry.Content + "\n" + canonical(a)))
+		}
+	}
+	s.state.Entries[it.Path] = entry
 	s.refs[it.Path] = ref(it.Target.Kind, it.ID, it.remote.Slug)
 	return s.saveState()
+}
+
+// canonical writes attributes in a stable order, for hashing.
+func canonical(attrs map[string]string) string {
+	names := make([]string, 0, len(attrs))
+	for n := range attrs {
+		names = append(names, n)
+	}
+	sort.Strings(names)
+	var b strings.Builder
+	for _, n := range names {
+		b.WriteString(n + "=" + attrs[n] + "\n")
+	}
+	return b.String()
 }
 
 // head reads the start of a file.
@@ -1029,6 +1090,10 @@ func (s *Syncer) Check() []error {
 	for _, t := range s.Targets {
 		spec := t.Kind.Spec()
 		ignored, _ := s.ignored(local[spec.Key])
+		var attrs map[string]map[string]string
+		if located, ok := t.Kind.(kind.Located); ok {
+			attrs, _ = s.attributes(local[spec.Key], located.Attributes())
+		}
 		for _, p := range local[spec.Key] {
 			if ignored[p] {
 				continue
@@ -1043,6 +1108,9 @@ func (s *Syncer) Check() []error {
 			}
 			if err == nil {
 				_, err = t.Kind.Check(data)
+			}
+			if located, ok := t.Kind.(kind.Located); ok && err == nil {
+				err = located.CheckAttributes(attrs[p])
 			}
 			if err != nil {
 				problems = append(problems, fmt.Errorf("%s: %w", p, err))

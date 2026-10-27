@@ -5,6 +5,7 @@ import (
 	"context"
 	"fmt"
 	"io"
+	"os/exec"
 	"strings"
 	"testing"
 
@@ -154,5 +155,34 @@ func TestPointerOID(t *testing.T) {
 		if got := pointerOID([]byte(not)); got != "" {
 			t.Errorf("pointerOID(%q) = %q", not, got)
 		}
+	}
+}
+
+// File settings come from git attributes, and a bad one is a problem.
+func TestFileAttributes(t *testing.T) {
+	root := t.TempDir()
+	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+		t.Skipf("git: %v %s", err, out)
+	}
+	writeFile(t, root, ".gitattributes", "modules/**/solutions/* canvas-access=hidden\nmodules/w/bad.pdf canvas-access=secret\n")
+	writeFile(t, root, "modules/w/solutions/a.pdf", "%PDF-1.4\n")
+	writeFile(t, root, "modules/w/notes.pdf", "%PDF-1.4\n")
+	s, err := New(nil, "1", root, []kind.Target{{Kind: files.New()}}, io.Discard)
+	if err != nil {
+		t.Fatal(err)
+	}
+	attrs, err := s.attributes([]string{"modules/w/solutions/a.pdf", "modules/w/notes.pdf"}, files.New().Attributes())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(attrs) != "map[modules/w/solutions/a.pdf:map[canvas-access:hidden]]" {
+		t.Errorf("attributes = %v", attrs)
+	}
+	if problems := s.Check(); len(problems) != 0 {
+		t.Errorf("problems: %v", problems)
+	}
+	writeFile(t, root, "modules/w/bad.pdf", "%PDF-1.4\n")
+	if problems := fmt.Sprint(s.Check()); !strings.Contains(problems, "bad.pdf: canvas-access is published, hidden or unpublished") {
+		t.Errorf("problems: %s", problems)
 	}
 }
