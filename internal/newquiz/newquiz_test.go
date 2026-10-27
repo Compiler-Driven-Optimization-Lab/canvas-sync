@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"sort"
 	"strconv"
 	"strings"
@@ -257,5 +258,37 @@ func TestMatchPrefersSameAnswers(t *testing.T) {
 	local := []Item{q("", "<p>How many sockets?</p>", "1"), q("", "<p>How many cores does a node have?</p>", "2")}
 	if got := ids(match(local, remote)); got[1] != "1" {
 		t.Errorf("matched IDs = %v, want the edited question to keep 1", got)
+	}
+}
+
+// A categorization question keeps its categories and items in maps; their
+// IDs pair by category and then by text, so an unchanged question
+// fingerprints the same as its item in Canvas and adopts its IDs.
+func TestStructuralIDsOfMaps(t *testing.T) {
+	q := func(hw, sw, coffee, cat1, cat2 string) Item {
+		part := func(id, body string) map[string]any { return map[string]any{"id": id, "item_body": body} }
+		member := func(cat, item string) map[string]any {
+			return map[string]any{"id": cat, "scoring_algorithm": "AllOrNothing", "scoring_data": map[string]any{"value": []any{item}}}
+		}
+		return Item{EntryType: "Item", Entry: map[string]any{
+			"interaction_type_slug": "categorization",
+			"interaction_data": map[string]any{
+				"categories":     map[string]any{cat1: part(cat1, "Hardware"), cat2: part(cat2, "Software")},
+				"distractors":    map[string]any{hw: part(hw, "TLB"), sw: part(sw, "Scheduler"), coffee: part(coffee, "Coffee")},
+				"category_order": []any{cat1, cat2},
+			},
+			"scoring_data": map[string]any{"value": []any{member(cat1, hw), member(cat2, sw)}, "score_method": "all_or_nothing"},
+		}}
+	}
+	local, remote := q("l1", "l2", "l3", "l4", "l5"), q("r1", "r2", "r3", "r4", "r5")
+	remote.ID = "9"
+	if got := structuralIDs(local.Entry); !reflect.DeepEqual(got, []string{"l4", "l5", "l1", "l2", "l3"}) {
+		t.Errorf("structuralIDs = %v", got)
+	}
+	if fingerprint(local) != fingerprint(remote) {
+		t.Errorf("fingerprints differ:\n%s\n%s", fingerprint(local), fingerprint(remote))
+	}
+	if got := match([]Item{local}, []Item{remote})[0]; fingerprint(got) != fingerprint(remote) || !reflect.DeepEqual(structuralIDs(got.Entry), structuralIDs(remote.Entry)) {
+		t.Errorf("adopted IDs = %v", structuralIDs(got.Entry))
 	}
 }

@@ -7,9 +7,10 @@
 // multiple answers score partially (each correct choice adds, each wrong
 // one takes away, never below zero), numeric answers compare exactly,
 // within a margin, within a range or after rounding, fill-in blanks share
-// the points between blanks, and formula questions become template
-// variables drawn at random from their ranges, with the answer computed
-// from them. Essays and file uploads are left for a grader. Feedback
+// the points between blanks, matching questions score each pair while
+// categorization and ordering score only a complete answer, and formula
+// questions become template variables drawn at random from their ranges,
+// with the answer computed from them. Essays and file uploads are left for a grader. Feedback
 // becomes modal feedback, and an essay's grader notes a scorer-only rubric.
 //
 // Some Canvas features have no QTI form and are approximated, with a
@@ -327,6 +328,15 @@ func question(id string, it newquiz.Item, c *converter) (*node, error) {
 			c.warn("file types are not restricted in QTI (Canvas allows %s)", str(props["allowed_types"]))
 		}
 
+	case "matching":
+		matching(q, data, scoring, str(e["scoring_algorithm"]) == "PartialDeep", points)
+
+	case "categorization":
+		categorization(q, data, list(value), points)
+
+	case "ordering":
+		ordering(q, data, list(value), e, points, c)
+
 	default:
 		return nil, fmt.Errorf("%s questions have no QTI 2.1 form in canvas-sync yet", slug)
 	}
@@ -356,6 +366,118 @@ func question(id string, it newquiz.Item, c *converter) (*node, error) {
 	}
 	root.add(q.feedback...)
 	return root, nil
+}
+
+// matching pairs prompts with answers in a matchInteraction, each correct
+// pair worth an equal share of the points when partial is set.
+func matching(q *item, data, scoring map[string]any, partial bool, points float64) {
+	prompts := list(data["questions"])
+	answers := map[string]string{} // answer text -> identifier
+	answerSet := el("simpleMatchSet")
+	for i, a := range list(data["answers"]) {
+		id := fmt.Sprintf("answer_%d", i+1)
+		answers[str(a)] = id
+		answerSet.add(el("simpleAssociableChoice", "identifier", id, "matchMax", strconv.Itoa(len(prompts))).add(text(str(a))))
+	}
+	value, _ := scoring["value"].(map[string]any)
+	promptSet := el("simpleMatchSet")
+	var pairs []string
+	for i, p := range prompts {
+		id := fmt.Sprintf("prompt_%d", i+1)
+		promptSet.add(el("simpleAssociableChoice", "identifier", id, "matchMax", "1").add(text(str(field(p, "item_body")))))
+		if a, ok := answers[str(value[str(field(p, "id"))])]; ok {
+			pairs = append(pairs, id+" "+a)
+		}
+	}
+	q.body = append(q.body, el("matchInteraction", "responseIdentifier", "RESPONSE", "shuffle", "false", "maxAssociations", strconv.Itoa(len(prompts))).add(promptSet, answerSet))
+	pairResponse(q, pairs, partial, points)
+}
+
+// categorization is a matchInteraction pairing each item with its
+// category, worth the points only when every item is in place.
+func categorization(q *item, data map[string]any, scoring []any, points float64) {
+	categories, _ := data["categories"].(map[string]any)
+	items, _ := data["distractors"].(map[string]any)
+	ids := identifiers{}
+	categorySet := el("simpleMatchSet")
+	for _, c := range list(data["category_order"]) {
+		categorySet.add(el("simpleAssociableChoice", "identifier", ids.get("category", str(c)), "matchMax", "0").
+			add(text(str(field(categories[str(c)], "item_body")))))
+	}
+	// Sorted by text, so that the items' order does not give their
+	// categories away.
+	var keys []string
+	for k := range items {
+		keys = append(keys, k)
+	}
+	sort.Slice(keys, func(i, j int) bool {
+		return str(field(items[keys[i]], "item_body")) < str(field(items[keys[j]], "item_body"))
+	})
+	itemSet := el("simpleMatchSet")
+	for _, k := range keys {
+		itemSet.add(el("simpleAssociableChoice", "identifier", ids.get("item", k), "matchMax", "1").add(text(str(field(items[k], "item_body")))))
+	}
+	var pairs []string
+	for _, v := range scoring {
+		category := ids.get("category", str(field(v, "id")))
+		sd, _ := field(v, "scoring_data").(map[string]any)
+		for _, m := range list(sd["value"]) {
+			pairs = append(pairs, ids.get("item", str(m))+" "+category)
+		}
+	}
+	q.body = append(q.body, el("matchInteraction", "responseIdentifier", "RESPONSE", "shuffle", "true", "maxAssociations", strconv.Itoa(len(keys))).add(itemSet, categorySet))
+	pairResponse(q, pairs, false, points)
+}
+
+// pairResponse declares a matchInteraction's response and scores it: all
+// pairs right, or each right pair worth its share when partial is set.
+func pairResponse(q *item, pairs []string, partial bool, points float64) {
+	resp := el("responseDeclaration", "identifier", "RESPONSE", "cardinality", "multiple", "baseType", "directedPair")
+	cr := el("correctResponse")
+	for _, p := range pairs {
+		cr.add(el("value").add(text(p)))
+	}
+	resp.add(cr)
+	if partial && len(pairs) > 0 {
+		mapping := el("mapping", "lowerBound", "0", "upperBound", num(points), "defaultValue", "0")
+		for _, p := range pairs {
+			mapping.add(el("mapEntry", "mapKey", p, "mappedValue", num(points/float64(len(pairs)))))
+		}
+		resp.add(mapping)
+		q.processing = append(q.processing, el("setOutcomeValue", "identifier", "SCORE").add(el("mapResponse", "identifier", "RESPONSE")))
+	} else {
+		q.processing = append(q.processing, ifThen(el("match").add(variable("RESPONSE"), correctOf("RESPONSE")), setScore(points)))
+	}
+	q.responses = append(q.responses, resp)
+}
+
+// ordering is an orderInteraction, shuffled since its choices are listed
+// in their correct order, worth the points when the order is right. The
+// labels for the list's ends become its prompt.
+func ordering(q *item, data map[string]any, order []any, e map[string]any, points float64, c *converter) {
+	choices, _ := data["choices"].(map[string]any)
+	ids := identifiers{}
+	interaction := el("orderInteraction", "responseIdentifier", "RESPONSE", "shuffle", "true")
+	props, _ := e["properties"].(map[string]any)
+	if top, bottom := str(props["top_label"]), str(props["bottom_label"]); props["include_labels"] == true && top+bottom != "" {
+		var ends []string
+		if top != "" {
+			ends = append(ends, "Top: "+top+".")
+		}
+		if bottom != "" {
+			ends = append(ends, "Bottom: "+bottom+".")
+		}
+		interaction.add(el("prompt").add(text(strings.Join(ends, " "))))
+	}
+	cr := el("correctResponse")
+	for _, id := range order {
+		cid := ids.get("choice", str(id))
+		cr.add(el("value").add(text(cid)))
+		interaction.add(el("simpleChoice", "identifier", cid).add(raw(c.convert(str(field(choices[str(id)], "item_body"))))))
+	}
+	q.responses = append(q.responses, el("responseDeclaration", "identifier", "RESPONSE", "cardinality", "ordered", "baseType", "identifier").add(cr))
+	q.body = append(q.body, interaction)
+	q.processing = append(q.processing, ifThen(el("match").add(variable("RESPONSE"), correctOf("RESPONSE")), setScore(points)))
 }
 
 // numericCondition is the condition under which response matches one of a

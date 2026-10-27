@@ -176,6 +176,20 @@ type Renderer interface {
 	Fragment(markdown string) (string, error)
 	// Template executes a header value as a template over the course vars.
 	Template(name, text string) (string, error)
+	// ReadFile reads a file of the course repository, by its slash-separated
+	// path from the root, for content that includes other files.
+	ReadFile(path string) ([]byte, error)
+}
+
+// Includer is implemented by kinds whose files include other files, such
+// as quizzes' question files. Includable files are not synced themselves;
+// the syncer checks them, and including files change when they do.
+type Includer interface {
+	// Includable reports whether a file name is one the kind's files can
+	// include.
+	Includable(name string) bool
+	// CheckInclude validates an includable file, by its repository path.
+	CheckInclude(path string, r Renderer) error
 }
 
 // Compiler is implemented by kinds whose Markdown sources compile to their

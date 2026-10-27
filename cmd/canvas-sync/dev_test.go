@@ -69,3 +69,63 @@ func TestNewAndMvKeepModulesConsistent(t *testing.T) {
 		}
 	}
 }
+
+func TestQuestionFiles(t *testing.T) {
+	t.Setenv("CANVAS_TOKEN", "")
+	root := t.TempDir()
+	ctx := context.Background()
+	var out bytes.Buffer
+	cs := func(args ...string) error {
+		t.Helper()
+		out.Reset()
+		return run(ctx, append([]string{"-C", root}, args...), &out, &out)
+	}
+	must := func(args ...string) {
+		t.Helper()
+		if err := cs(args...); err != nil {
+			t.Fatalf("%v: %v\n%s", args, err, out.String())
+		}
+	}
+	file := func(p string) string { return filepath.Join(root, filepath.FromSlash(p)) }
+	write := func(p, data string) {
+		t.Helper()
+		if err := os.WriteFile(file(p), []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	must("init", "https://canvas.example.edu/courses/1")
+	must("new", "module", "Week 1")
+	must("new", "quiz", "Caches", "-m", file("modules/week-1"))
+	must("new", "question", "AMAT", "-b", file("bank/caches"))
+	must("new", "question", "Order levels")
+	if _, err := os.Stat(file("bank/order-levels.question.md")); err != nil {
+		t.Fatal(err)
+	}
+	// A question file in a module's directory is not stray content.
+	write("modules/week-1/local.question.md", "1.  Explain.\n____\n")
+	write("modules/week-1/caches.quiz.md", "---\ntitle: Caches\n---\nInclude: bank/caches/amat.question.md\nInclude: /modules/week-1/local.question.md\n")
+	must("check")
+	if strings.Contains(out.String(), "warning") {
+		t.Errorf("check warned:\n%s", out.String())
+	}
+	must("quiz", "build", file("modules/week-1/caches.quiz.md"))
+	if got := strings.Count(out.String(), "entry_type: Item"); got != 2 {
+		t.Errorf("built %d items:\n%s", got, out.String())
+	}
+
+	must("mv", file("bank/caches"), file("bank/memory"))
+	data, err := os.ReadFile(file("modules/week-1/caches.quiz.md"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(data), "Include: bank/memory/amat.question.md\nInclude: /modules/week-1/local.question.md\n") {
+		t.Errorf("includes not moved:\n%s", data)
+	}
+	must("check")
+
+	// A broken question file fails check even when no quiz includes it.
+	write("bank/order-levels.question.md", "1.  Order.\n1)  a\n")
+	if err := cs("check"); err == nil || !strings.Contains(out.String(), "bank/order-levels.question.md: line 1") {
+		t.Errorf("check = %v:\n%s", err, out.String())
+	}
+}

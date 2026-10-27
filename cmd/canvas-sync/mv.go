@@ -8,10 +8,12 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 
 	"cdol-infra-canvas/internal/modules"
+	"cdol-infra-canvas/internal/quiztext"
 	"cdol-infra-canvas/internal/syncer"
 )
 
@@ -22,8 +24,9 @@ func (a *app) mvCmd() *cobra.Command {
 		Long: `Move a file, or a directory such as a module, and move the sync state of
 every file in it, so the next push updates the same Canvas objects instead
 of deleting them and creating others. Module files that list moved content,
-and moved modules' own references, are rewritten to match. Uses git mv when
-the path is tracked.
+moved modules' own references, and the Include: lines of quizzes that
+include moved question files are rewritten to match. Uses git mv when the
+path is tracked.
 
 Moving content to another module's directory does not change which module
 lists it in Canvas; edit the module.yml files for that.`,
@@ -87,8 +90,9 @@ func (a *app) moves(from, to string) (map[string]string, error) {
 
 // relink moves files' sync state to their new paths and rewrites the
 // module files that refer to them, including moved module files, whose
-// relative references change with their directory. moves maps old
-// repository paths to new ones, for files already moved.
+// relative references change with their directory, and the text quizzes
+// that include moved question files. moves maps old repository paths to
+// new ones, for files already moved.
 func (a *app) relink(cmd *cobra.Command, moves map[string]string) error {
 	statePath := filepath.Join(a.dir, syncer.StateFile)
 	state, err := syncer.LoadState(statePath)
@@ -149,6 +153,24 @@ func (a *app) relink(cmd *cobra.Command, moves map[string]string) error {
 		updated, err := modules.Relocate(data, dirOf(oldPath), dirOf(p), moved)
 		if err != nil {
 			return fmt.Errorf("%s: %w", p, err)
+		}
+		if err := os.WriteFile(file, updated, 0o644); err != nil {
+			return err
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "updated %s\n", p)
+	}
+	for _, p := range files["quizzes"] {
+		if !strings.HasSuffix(p, ".md") {
+			continue
+		}
+		file := filepath.Join(a.dir, filepath.FromSlash(p))
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		updated, changed := quiztext.MoveIncludes(data, moved)
+		if !changed {
+			continue
 		}
 		if err := os.WriteFile(file, updated, 0o644); err != nil {
 			return err

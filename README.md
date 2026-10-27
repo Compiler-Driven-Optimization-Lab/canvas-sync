@@ -19,6 +19,7 @@ modules/week-1/lab-1.assignment.md        an assignment
 modules/week-1/check-in.discussion.md     a discussion topic, graded or not
 modules/week-1/caches.quiz.md             a New Quiz (.quiz.md text, or .quiz.yml)
 unfiled/syllabus.page.md                  content in no module
+bank/caches/amat.question.md              a question file, which text quizzes include
 layouts/                                  templates for Markdown files (optional)
 .canvas-state.json                        written by canvas-sync; commit it
 ```
@@ -216,8 +217,40 @@ canvas-sync adds, as extensions text2qti does not read:
 | Formula questions | `Formula: 1 / (1 - F + F/n)`, `Var: F [0, 1] 2` (range, decimal places), `Answers: 10 +- 1% sci` |
 | Precise numerical answers | `=   1.345 sig 4`, `=   1.35 dp 2`, exact decimals, several `=` lines |
 | Upload file types | `^^^^ pdf, zip` |
+| Matching | `Match: L1 -> 1 ns` per pair, `Distractor: 1 s` for a wrong answer |
+| Categorization | `Category: Hardware` with its items on indented lines below, `Distractor: Coffee` for an item in no category |
+| Ordering | `1)`, `2)`, ... with the choices in their correct order; `Top label:` and `Bottom label:` |
+| Question files | `Include: bank/caches/amat.question.md` (see below) |
 | Existing items | `Id: 1502689` before a question or text region |
 | Verbatim items | a ` ```item ` block holding a New Quizzes item as YAML |
+
+```text
+1.  Match each level to its latency.
+Match: L1 -> 1 ns
+Match: DRAM -> 100 ns
+Distractor: 1 s
+
+2.  Classify each component.
+Category: Hardware
+    TLB
+    L1 cache
+Category: Software
+    Scheduler
+Distractor: Coffee
+
+3.  Order from fastest to slowest.
+Top label: Fastest
+Bottom label: Slowest
+1)  L1
+2)  L2
+3)  DRAM
+```
+
+Matching prompts and answers and categorization text are plain text, as in
+Canvas; ordering choices are Markdown. Matching scores each pair
+(partial credit); categorization and ordering score only a complete
+answer. Hot spot questions have no text form; keep them in ` ```item `
+blocks.
 
 Text regions (`Text title:`, `Text:`) are New Quizzes stimuli. The API can
 neither create nor change stimuli or item banks, so a stimulus needs the
@@ -241,6 +274,31 @@ canvas-sync quiz export modules/w1/x.quiz.md > x.txt     # a file text2qti reads
 canvas-sync quiz qti modules/w1/x.quiz.md -o x.zip       # an IMS QTI 2.1 package
 ```
 
+#### Question files
+
+A question file, `name.question.md`, holds questions in the same syntax and
+nothing else: no front matter, quiz options or `Id:` lines. A quiz includes
+it with an `Include:` line giving its path from the repository root (a
+leading `/` is allowed), and its questions take the line's place:
+
+```text
+1.  A question of this quiz's own.
+____
+
+Include: bank/caches/amat.question.md
+Include: bank/caches/replacement.question.md
+```
+
+So one question can be in several quizzes, written once. Question files
+are not synced themselves: a quiz that includes one shows as modified when
+the file changes, and the next push updates the question in every quiz
+that includes it. `check` checks question files too, even ones no quiz
+includes; `mv` rewrites the `Include:` lines of a file it
+moves; `quiz export` writes included questions in place; and
+`canvas-sync new question "AMAT" -b bank/caches` starts a file. Question
+files are a plain alternative to New Quizzes item banks, which the API
+cannot create.
+
 `convert` turns HTML into Markdown (dropping styling), questions with no
 text form into ` ```item ` blocks, and Canvas's default "Question N" titles
 into titles taken from the question text. Its output always compiles. The
@@ -261,6 +319,9 @@ processing, each worth its points:
 | numeric: exact, margin, range, precise | `textEntryInteraction` with `equal` (exact, absolute or relative tolerance), `gte`/`lte`, `equalRounded` |
 | fill in multiple blanks | a `textEntryInteraction` or `inlineChoiceInteraction` per blank, sharing the points; exact answers by `stringMatch`, contains and regular expressions by `patternMatch` |
 | formula | template variables drawn from each variable's range, the answer computed with QTI's math operators, rounded as Canvas rounds its solutions |
+| matching | `matchInteraction` pairing prompts with answers, each correct pair worth its share |
+| categorization | `matchInteraction` pairing items with categories, scored when all are right |
+| ordering | shuffled `orderInteraction`, scored when the order is right; the end labels become its prompt |
 | essay, file upload | `extendedTextInteraction` and `uploadInteraction`, left for a grader; an essay's grader notes become a scorer-only `rubricBlock` |
 | stimulus | an item with nothing to answer (QTI 2.1 has no shared stimuli) |
 | feedback | `modalFeedback`: general, on correct and incorrect answers, and on particular choices |

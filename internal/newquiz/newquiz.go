@@ -444,12 +444,18 @@ func adoptIDs(local, remote Item) Item {
 }
 
 // structuralIDs lists the IDs an item's parts are referred to by: choices,
-// blanks, dropdown choices and numeric answers, in order.
+// blanks, dropdown choices, numeric answers, matching prompts, categories
+// and the items sorted into them, in order. Ordering choices and
+// categorization items are kept in maps, so they are listed in their
+// correct order, and then by text.
 func structuralIDs(entry map[string]any) []string {
 	var ids []string
 	add := func(v any) {
-		m, _ := v.(map[string]any)
-		if id, ok := m["id"].(string); ok && id != "" && !slices.Contains(ids, id) {
+		id, ok := v.(string)
+		if m, isMap := v.(map[string]any); isMap {
+			id, ok = m["id"].(string)
+		}
+		if ok && id != "" && !slices.Contains(ids, id) {
 			ids = append(ids, id)
 		}
 	}
@@ -467,13 +473,48 @@ func structuralIDs(entry map[string]any) []string {
 			add(c)
 		}
 	}
+	prompts, _ := data["questions"].([]any)
+	for _, p := range prompts {
+		add(p)
+	}
+	categories, _ := data["category_order"].([]any)
+	for _, c := range categories {
+		add(c)
+	}
 	scoring, _ := entry["scoring_data"].(map[string]any)
 	if values, ok := scoring["value"].([]any); ok {
 		for _, v := range values {
 			add(v)
+			sd, _ := field(v, "scoring_data").(map[string]any)
+			members, _ := sd["value"].([]any)
+			for _, m := range members {
+				add(m)
+			}
+		}
+	}
+	for _, key := range []string{"choices", "distractors"} {
+		parts, _ := data[key].(map[string]any)
+		var rest []any
+		for _, part := range parts {
+			rest = append(rest, part)
+		}
+		sort.Slice(rest, func(i, j int) bool {
+			a, b := field(rest[i], "item_body"), field(rest[j], "item_body")
+			if a != b {
+				return fmt.Sprint(a) < fmt.Sprint(b)
+			}
+			return fmt.Sprint(field(rest[i], "id")) < fmt.Sprint(field(rest[j], "id"))
+		})
+		for _, part := range rest {
+			add(part)
 		}
 	}
 	return ids
+}
+
+func field(v any, key string) any {
+	m, _ := v.(map[string]any)
+	return m[key]
 }
 
 func (k *Kind) Delete(ctx context.Context, c *canvas.Client, course, id string) error {

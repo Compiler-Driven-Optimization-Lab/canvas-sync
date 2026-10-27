@@ -47,9 +47,17 @@ cleanup() {
 		for f in $created; do rm -f "$work/$f"; done
 		rm -f "$work/.canvasignore"
 		sed -i "/name: $tag group/d" "$work/course.yml"
-		# The first push deletes the content, the second its now-empty group,
-		# once Canvas has caught up with the deletions.
-		{ cs push --prune --force && sleep 5 && cs push --prune --force; } >/dev/null 2>&1 || echo "clean-up push failed; delete $tag objects by hand" >&2
+		# The first push deletes the content, the later ones its now-empty
+		# group, once Canvas has caught up with the deletions.
+		{
+			cs push --prune --force
+			for _ in 1 2 3 4 5 6; do
+				sleep 5
+				cs push --prune --force
+				cs status | grep -q "$tag group" || break
+			done
+			! cs status | grep -q "$tag"
+		} >/dev/null 2>&1 || echo "clean-up push failed; delete $tag objects by hand" >&2
 	fi
 	rm -rf "$work" "$work-submissions"
 	[ "$status" = 0 ] && printf '\nALL STEPS PASSED\n'
@@ -208,6 +216,53 @@ after=$(api "$base/api/quiz/v1/courses/$course/quizzes/$quiz_id/items" | grep -o
 expect "the quiz push" <<EOF
 everything is in sync
 EOF
+
+step "question files and matching, categorization and ordering"
+question=$(cs new question "$tag arrange" 2>/dev/null)
+question=${question#"$work"/}
+created="$created $question"
+cat >"$work/$question" <<EOF
+1.  Match each level to its latency.
+Match: L1 -> 1 ns
+Match: DRAM -> 100 ns
+Distractor: 1 s
+
+2.  Classify each component.
+Category: Hardware
+    TLB
+Category: Software
+    Scheduler
+Distractor: Coffee
+
+3.  Order from fastest to slowest.
+Top label: Fastest
+Bottom label: Slowest
+1)  L1
+2)  L2
+3)  DRAM
+EOF
+printf '\nInclude: %s\n' "$question" >>"$work/$quiz"
+cs check >/dev/null 2>&1 || fail "check"
+cs push 2>/dev/null
+items=$(api "$base/api/quiz/v1/courses/$course/quizzes/$quiz_id/items")
+for slug in matching categorization ordering; do
+	printf '%s' "$items" | grep -q "\"interaction_type_slug\":\"$slug\"" || fail "the quiz should have a $slug question"
+done
+expect "including the questions" <<EOF
+everything is in sync
+EOF
+sed -i 's/Match: DRAM -> 100 ns/Match: DRAM -> 80 ns/' "$work/$question"
+expect "editing the question file" <<EOF
+modified locally     $quiz
+EOF
+cs push 2>/dev/null
+expect "pushing the edit" <<EOF
+everything is in sync
+EOF
+[ "$(api "$base/api/quiz/v1/courses/$course/quizzes/$quiz_id/items" | grep -o '"entry_type"' | wc -l)" -eq $((after + 3)) ] ||
+	fail "the edit should update the matching question in place"
+api "$base/api/quiz/v1/courses/$course/quizzes/$quiz_id/items" | grep -q '80 ns' || fail "the edit should reach Canvas"
+commit "e2e question file"
 
 step ".canvasignore leaves files alone, even when pruning"
 echo "$assignment" >"$work/.canvasignore"

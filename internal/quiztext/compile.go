@@ -36,6 +36,9 @@ var frontKeys = []string{"title", "published", "points_possible", "grading_type"
 // matches them to the quiz's items in Canvas.
 func Build(q *Quiz, r kind.Renderer) (newquiz.File, error) {
 	var f newquiz.File
+	if err := Expand(q, r.ReadFile); err != nil {
+		return f, err
+	}
 	for key := range q.Front {
 		if !contains(frontKeys, key) {
 			return f, fmt.Errorf("front matter: unknown key %q (expected one of %s)", key, strings.Join(frontKeys, ", "))
@@ -97,6 +100,9 @@ func Build(q *Quiz, r kind.Renderer) (newquiz.File, error) {
 	for i, question := range q.Questions {
 		it, err := buildItem(i, question, q.Options, r)
 		if err != nil {
+			if question.File != "" {
+				return f, fmt.Errorf("%s: line %d: %w", question.File, question.Line, err)
+			}
 			return f, fmt.Errorf("line %d: %w", question.Line, err)
 		}
 		it.Position = i + 1
@@ -270,6 +276,79 @@ func buildItem(index int, q *Question, opts map[string]bool, r kind.Renderer) (n
 		entry["properties"] = map[string]any{"allowed_types": q.Types, "restrict_types": q.Types != ""}
 		entry["scoring_algorithm"] = "None"
 		entry["scoring_data"] = map[string]any{"value": ""}
+	case Matching:
+		var questions, matches []any
+		var answers []string
+		value := map[string]any{}
+		for _, m := range q.Matches {
+			id := ids.next("match")
+			questions = append(questions, map[string]any{"id": id, "item_body": m.Prompt})
+			matches = append(matches, map[string]any{"answer_body": m.Answer, "question_id": id, "question_body": m.Prompt})
+			value[id] = m.Answer
+			if !contains(answers, m.Answer) {
+				answers = append(answers, m.Answer)
+			}
+		}
+		for _, d := range q.Distractors {
+			if contains(answers, d) {
+				return newquiz.Item{}, fmt.Errorf("distractor %q is also an answer", d)
+			}
+			answers = append(answers, d)
+		}
+		// Sorted, so that the answers' order does not give away the matches.
+		sort.Strings(answers)
+		entry["interaction_type_slug"] = "matching"
+		entry["interaction_data"] = map[string]any{"answers": toAnySlice(answers), "questions": questions}
+		entry["properties"] = map[string]any{"shuffle_rules": map[string]any{"questions": map[string]any{"shuffled": opts["shuffle answers"]}}}
+		entry["scoring_algorithm"] = "PartialDeep"
+		entry["scoring_data"] = map[string]any{"value": value, "edit_data": map[string]any{"matches": matches, "distractors": toAnySlice(q.Distractors)}}
+	case Category:
+		categories, items := map[string]any{}, map[string]any{}
+		var order, value []any
+		add := func(text string) string {
+			id := ids.next("item")
+			items[id] = map[string]any{"id": id, "item_body": text}
+			return id
+		}
+		for _, g := range q.Categories {
+			id := ids.next("category")
+			categories[id] = map[string]any{"id": id, "item_body": g.Name}
+			order = append(order, id)
+			var members []any
+			for _, text := range g.Items {
+				members = append(members, add(text))
+			}
+			value = append(value, map[string]any{"id": id, "scoring_algorithm": "AllOrNothing", "scoring_data": map[string]any{"value": members}})
+		}
+		for _, d := range q.Distractors {
+			add(d)
+		}
+		entry["interaction_type_slug"] = "categorization"
+		// Canvas calls every item to sort a distractor, right or wrong.
+		entry["interaction_data"] = map[string]any{"categories": categories, "distractors": items, "category_order": order}
+		entry["properties"] = map[string]any{"shuffle_rules": map[string]any{"questions": map[string]any{"shuffled": false}}}
+		entry["scoring_algorithm"] = "Categorization"
+		entry["scoring_data"] = map[string]any{"value": value, "score_method": "all_or_nothing"}
+	case Ordering:
+		choices := map[string]any{}
+		var value []any
+		for _, text := range q.Order {
+			id := ids.next("choice")
+			body, err := renderText(text, r, nil)
+			if err != nil {
+				return newquiz.Item{}, err
+			}
+			choices[id] = map[string]any{"id": id, "item_body": body}
+			value = append(value, id)
+		}
+		entry["interaction_type_slug"] = "ordering"
+		entry["interaction_data"] = map[string]any{"choices": choices}
+		entry["properties"] = map[string]any{
+			"top_label": q.Labels[0], "bottom_label": q.Labels[1], "include_labels": q.Labels != [2]string{},
+			"shuffle_rules": nil, "display_answers_paragraph": false,
+		}
+		entry["scoring_algorithm"] = "DeepEquals"
+		entry["scoring_data"] = map[string]any{"value": value}
 	case Formula:
 		value, err := buildFormula(q.Formula, ids.seed)
 		if err != nil {

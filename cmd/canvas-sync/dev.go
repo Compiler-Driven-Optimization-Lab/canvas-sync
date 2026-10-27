@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"sort"
 	"strings"
@@ -13,6 +14,7 @@ import (
 
 	"cdol-infra-canvas/internal/kind"
 	"cdol-infra-canvas/internal/modules"
+	"cdol-infra-canvas/internal/quiztext"
 	"cdol-infra-canvas/internal/syncer"
 )
 
@@ -93,6 +95,13 @@ Points: 1
 b)  DRAM
 ...  General feedback for the question.
 `,
+	"question": `Title: %s
+Points: 1
+1.  Which of these is a cache?
+*a) L1D
+b)  DRAM
+...  General feedback for the question.
+`,
 	"module": `name: %s
 published: false
 # Items, in order: content files by path from this directory (or from the
@@ -109,8 +118,11 @@ items:
 `,
 }
 
+// bank is the directory new question files go in.
+const bank = "bank"
+
 func (a *app) newCmd() *cobra.Command {
-	var module string
+	var module, bankDir string
 	keys := make([]string, 0, len(templates))
 	for k := range templates {
 		keys = append(keys, k)
@@ -118,16 +130,21 @@ func (a *app) newCmd() *cobra.Command {
 	sort.Strings(keys)
 	cmd := &cobra.Command{
 		Use:   "new <" + strings.Join(keys, "|") + "> <title>",
-		Short: "Create a module, page, assignment, discussion or quiz from a template",
+		Short: "Create a module, page, assignment, discussion, quiz or question from a template",
 		Long: `Create a file named after the title, with a header to fill in.
 Everything starts unpublished, and is created in Canvas by the next push.
 
 A module is a new directory under modules/ holding its module.yml. Other
 content goes in the module given by --module, which lists it as its last
-item, or in unfiled/ without one.`,
+item, or in unfiled/ without one.
+
+A question is a question file for quizzes to include (Include: followed by
+its path), in bank/ or the directory given by --bank. Question files are
+not synced themselves.`,
 		Example: `  canvas-sync new module "Week 3"
   canvas-sync new page "Week 3 overview" -m modules/week-3
   canvas-sync new quiz "Caches quiz" -m modules/week-3
+  canvas-sync new question "AMAT" -b bank/caches   # bank/caches/amat.question.md
   canvas-sync new page "Syllabus"          # unfiled/syllabus.page.md`,
 		Args: args(cobra.ExactArgs(2)),
 		ValidArgsFunction: func(_ *cobra.Command, args []string, _ string) ([]string, cobra.ShellCompDirective) {
@@ -143,6 +160,15 @@ item, or in unfiled/ without one.`,
 			}
 			if args[0] == "module" && module != "" {
 				return usagef("--module is for content; modules go under modules/")
+			}
+			if args[0] == "question" {
+				if module != "" {
+					return usagef("--module is for synced content; quizzes include question files with Include: lines")
+				}
+				return a.newQuestion(cmd, bankDir, args[1])
+			}
+			if bankDir != "" {
+				return usagef("--bank is for questions; other content goes in a module (--module) or in unfiled/")
 			}
 			cfg, err := a.config()
 			if err != nil {
@@ -212,7 +238,38 @@ item, or in unfiled/ without one.`,
 		},
 	}
 	cmd.Flags().StringVarP(&module, "module", "m", "", "module `directory` to add the content to")
+	cmd.Flags().StringVarP(&bankDir, "bank", "b", "", "`directory` for a question file (default bank)")
 	return cmd
+}
+
+// newQuestion writes a question file in dir, bank/ when empty.
+func (a *app) newQuestion(cmd *cobra.Command, dir, title string) error {
+	if _, err := a.config(); err != nil {
+		return err
+	}
+	if dir == "" {
+		dir = bank
+	} else {
+		paths, err := a.relPaths([]string{dir})
+		if err != nil {
+			return err
+		}
+		dir = paths[0]
+	}
+	name := path.Join(dir, kind.Slugify(title)+quiztext.QuestionSuffix)
+	file := filepath.Join(a.dir, filepath.FromSlash(name))
+	if _, err := os.Stat(file); err == nil {
+		return fmt.Errorf("%s already exists", file)
+	}
+	if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+		return err
+	}
+	if err := os.WriteFile(file, []byte(fmt.Sprintf(templates["question"], title)), 0o644); err != nil {
+		return err
+	}
+	fmt.Fprintln(cmd.OutOrStdout(), file)
+	fmt.Fprintf(cmd.ErrOrStderr(), "include it in a quiz with: Include: %s\n", name)
+	return nil
 }
 
 func (a *app) urlCmd() *cobra.Command {

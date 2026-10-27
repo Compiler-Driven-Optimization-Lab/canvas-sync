@@ -344,24 +344,10 @@ func (s *Syncer) targetStatus(t kind.Target, remotes []kind.Remote, files []stri
 func (s *Syncer) Files() (map[string][]string, error) {
 	files := map[string][]string{}
 	stems := map[string]string{}
-	err := filepath.WalkDir(s.Root, func(abs string, d fs.DirEntry, err error) error {
-		if err != nil {
-			return err
-		}
-		if d.IsDir() {
-			if abs != s.Root && strings.HasPrefix(d.Name(), ".") {
-				return filepath.SkipDir
-			}
-			return nil
-		}
-		rel, err := filepath.Rel(s.Root, abs)
-		if err != nil {
-			return err
-		}
-		p := filepath.ToSlash(rel)
+	err := s.walk(func(p, name string) error {
 		for _, t := range s.Targets {
 			spec := t.Kind.Spec()
-			ext, ok := spec.Match(d.Name())
+			ext, ok := spec.Match(name)
 			if !ok {
 				continue
 			}
@@ -375,6 +361,68 @@ func (s *Syncer) Files() (map[string][]string, error) {
 		return nil
 	})
 	return files, err
+}
+
+// walk calls fn with the repository path and name of every file outside
+// directories whose names start with a dot.
+func (s *Syncer) walk(fn func(p, name string) error) error {
+	return filepath.WalkDir(s.Root, func(abs string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() {
+			if abs != s.Root && strings.HasPrefix(d.Name(), ".") {
+				return filepath.SkipDir
+			}
+			return nil
+		}
+		rel, err := filepath.Rel(s.Root, abs)
+		if err != nil {
+			return err
+		}
+		return fn(filepath.ToSlash(rel), d.Name())
+	})
+}
+
+// includable reports whether a file name is one that a kind's files
+// include, such as a quiz's question file.
+func (s *Syncer) includable(name string) bool {
+	for _, t := range s.Targets {
+		if in, ok := t.Kind.(kind.Includer); ok && in.Includable(name) {
+			return true
+		}
+	}
+	return false
+}
+
+// checkIncludes checks every includable file that is not ignored.
+func (s *Syncer) checkIncludes() []error {
+	var problems []error
+	for _, t := range s.Targets {
+		in, ok := t.Kind.(kind.Includer)
+		if !ok || s.Render == nil {
+			continue
+		}
+		var paths []string
+		if err := s.walk(func(p, name string) error {
+			if in.Includable(name) {
+				paths = append(paths, p)
+			}
+			return nil
+		}); err != nil {
+			return []error{err}
+		}
+		ignored, _ := s.ignored(paths)
+		for _, p := range paths {
+			if ignored[p] {
+				continue
+			}
+			if err := in.CheckInclude(p, s.Render); err != nil {
+				problems = append(problems, err)
+			}
+		}
+	}
+	return problems
 }
 
 // dir returns the directory of a repository path, "" for the root.
@@ -694,10 +742,10 @@ func matches(paths []string, p string) bool {
 }
 
 // Check validates every local file offline, without contacting Canvas:
-// headers, Markdown rendering, quiz compilation, and that modules refer to
-// files that exist. It returns one error per problem, and warns about
-// content a module's directory holds but the module does not list, and
-// about files there whose names give no kind.
+// headers, Markdown rendering, quiz compilation (question files included),
+// and that modules refer to files that exist. It returns one error per
+// problem, and warns about content a module's directory holds but the
+// module does not list, and about files there whose names give no kind.
 func (s *Syncer) Check() []error {
 	files, err := s.Files()
 	if err != nil {
@@ -737,6 +785,7 @@ func (s *Syncer) Check() []error {
 			}
 		}
 	}
+	problems = append(problems, s.checkIncludes()...)
 	listed := map[string]bool{}
 	for _, m := range moduleFiles {
 		refs, prereqs, err := modules.References(m.data)
@@ -761,7 +810,7 @@ func (s *Syncer) Check() []error {
 		for _, e := range entries {
 			p := path.Join(d, e.Name())
 			switch {
-			case e.IsDir() || p == m.path || listed[p]:
+			case e.IsDir() || p == m.path || listed[p] || s.includable(e.Name()):
 			case content[p]:
 				s.warn("%s is in %s/ but its module.yml does not list it", p, d)
 			case slices.Contains([]string{".md", ".html", ".yml", ".yaml"}, path.Ext(p)):

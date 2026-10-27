@@ -3,6 +3,9 @@ package quiztext
 import (
 	"encoding/json"
 	"math"
+	"os"
+	"path/filepath"
+	"reflect"
 	"regexp"
 	"strings"
 	"testing"
@@ -245,7 +248,7 @@ func TestExtensionsAndExport(t *testing.T) {
 	}
 
 	plain := "---\ntitle: Plain\n---\n1.  What is 2+3?\na)  6\n*b) 5\n\n2.  Explain.\n____\n"
-	out, err := Text2qti([]byte(plain))
+	out, err := Text2qti([]byte(plain), nil)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -266,6 +269,13 @@ func TestParseErrors(t *testing.T) {
 		"bad numeric":       "Quiz title: x\n1.  q\n=   abc\n",
 		"executable code":   "Quiz title: x\n```{.python .run}\nprint(1)\n```\n",
 		"orphan choice":     "Quiz title: x\n*a) a\n",
+		"match without ->":  "Quiz title: x\n1.  q\nMatch: a b\n",
+		"empty category":    "Quiz title: x\n1.  q\nCategory: A\nCategory: B\n    b\n",
+		"misnumbered order": "Quiz title: x\n1.  q\n1)  a\n3)  b\n",
+		"one choice order":  "Quiz title: x\n1.  q\n1)  a\n",
+		"stray distractor":  "Quiz title: x\n1.  q\n*a) a\nb)  b\nDistractor: c\n",
+		"mixed types":       "Quiz title: x\n1.  q\nMatch: a -> b\n1)  c\n",
+		"points on include": "Quiz title: x\nPoints: 2\nInclude: bank/a.question.md\n",
 	} {
 		if _, err := Parse([]byte(src)); err == nil {
 			t.Errorf("%s: no error", name)
@@ -312,8 +322,14 @@ func TestFormulaEvaluation(t *testing.T) {
 // Converting a compiled quiz back to text and compiling again must give
 // the same items.
 func TestConvertRoundTrip(t *testing.T) {
+	for name, src := range map[string]string{"sample": sample, "arranged": arranged} {
+		t.Run(name, func(t *testing.T) { roundTrip(t, src) })
+	}
+}
+
+func roundTrip(t *testing.T, src string) {
 	r := renderer(t)
-	f := build(t, sample)
+	f := build(t, src)
 	text, err := Convert(f)
 	if err != nil {
 		t.Fatal(err)
@@ -362,5 +378,156 @@ func TestToMarkdown(t *testing.T) {
 		if got := toMarkdown(in); got != want {
 			t.Errorf("toMarkdown(%s)\n got %q\nwant %q", in, got, want)
 		}
+	}
+}
+
+// arranged has a question of each type that arranges answers.
+const arranged = `Quiz title: Arranging
+
+1.  Match each level to its latency.
+...  Latency grows with size.
+Match: L1 -> 1 ns
+Match: L2 -> 4 ns
+Match: L3 -> 4 ns
+Distractor: 1 s
+
+2.  Classify each component.
+Category: Hardware
+    L1 cache
+    TLB
+Category: Software
+    Scheduler
+Distractor: Coffee
+
+3.  Order from fastest to slowest.
+Top label: Fastest
+Bottom label: Slowest
+1)  L1 **cache**
+2)  L2 cache
+3)  DRAM
+
+4.  Order these.
+1)  a
+2)  b
+`
+
+func TestBuildArranged(t *testing.T) {
+	f := build(t, arranged)
+	if len(f.Items) != 4 {
+		t.Fatalf("%d items", len(f.Items))
+	}
+	m := entry(f, 0)
+	data := m["interaction_data"].(map[string]any)
+	if got := data["answers"]; !reflect.DeepEqual(got, []any{"1 ns", "1 s", "4 ns"}) {
+		t.Errorf("matching answers = %v", got)
+	}
+	prompts := data["questions"].([]any)
+	value := m["scoring_data"].(map[string]any)["value"].(map[string]any)
+	if len(prompts) != 3 || value[prompts[2].(map[string]any)["id"].(string)] != "4 ns" || m["scoring_algorithm"] != "PartialDeep" {
+		t.Errorf("matching = %v", m)
+	}
+	if d := m["scoring_data"].(map[string]any)["edit_data"].(map[string]any)["distractors"]; !reflect.DeepEqual(d, []any{"1 s"}) {
+		t.Errorf("matching distractors = %v", d)
+	}
+
+	c := entry(f, 1)
+	cd := c["interaction_data"].(map[string]any)
+	items := cd["distractors"].(map[string]any)
+	order := cd["category_order"].([]any)
+	cv := c["scoring_data"].(map[string]any)["value"].([]any)
+	hardware := cv[0].(map[string]any)["scoring_data"].(map[string]any)["value"].([]any)
+	if len(items) != 4 || len(order) != 2 || cv[0].(map[string]any)["id"] != order[0] || len(hardware) != 2 ||
+		items[hardware[1].(string)].(map[string]any)["item_body"] != "TLB" {
+		t.Errorf("categorization = %v", c)
+	}
+
+	o := entry(f, 2)
+	choices := o["interaction_data"].(map[string]any)["choices"].(map[string]any)
+	ov := o["scoring_data"].(map[string]any)["value"].([]any)
+	props := o["properties"].(map[string]any)
+	if len(ov) != 3 || choices[ov[0].(string)].(map[string]any)["item_body"] != "<p>L1 <strong>cache</strong></p>" ||
+		props["top_label"] != "Fastest" || props["include_labels"] != true {
+		t.Errorf("ordering = %v", o)
+	}
+	if entry(f, 3)["properties"].(map[string]any)["include_labels"] != false {
+		t.Error("labels included without labels")
+	}
+}
+
+func TestInclude(t *testing.T) {
+	root := t.TempDir()
+	write := func(p, data string) {
+		t.Helper()
+		file := filepath.Join(root, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	r, err := render.New(root, render.Config{}, render.Course{})
+	if err != nil {
+		t.Fatal(err)
+	}
+	write("bank/caches/amat.question.md", "Points: 2\n1.  AMAT in ns?\n=   6 +- 0.5\n\n2.  Explain.\n____\n")
+	write("bank/order.question.md", "1.  Order.\n1)  a\n2)  b\n")
+	src := "---\ntitle: Q\n---\n1.  First?\n*a) yes\nb)  no\n\nInclude: bank/caches/amat.question.md\nInclude: /bank/order.question.md\n"
+	q, err := Parse([]byte(src))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err := Build(q, r)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(f.Items) != 4 || f.Items[1].PointsPossible != 2 || f.Items[3].Entry["interaction_type_slug"] != "ordering" || f.PointsPossible != 5 {
+		t.Errorf("items = %+v", f.Items)
+	}
+	for i, it := range f.Items {
+		if it.Position != i+1 {
+			t.Errorf("item %d has position %d", i+1, it.Position)
+		}
+	}
+	if err := Strict(q); err == nil || !strings.Contains(err.Error(), "ordering question (bank/order.question.md, line 2)") || strings.Contains(err.Error(), "Include:") {
+		t.Errorf("Strict = %v", err)
+	}
+
+	out, err := Text2qti([]byte("Quiz title: Q\nInclude: bank/order.question.md\n3.  Last.\n____\n"), r.ReadFile)
+	if err == nil {
+		t.Errorf("exported a quiz whose question file uses extensions:\n%s", out)
+	}
+	write("bank/plain.question.md", "1.  Plain?\n____\n")
+	out, err = Text2qti([]byte("Quiz title: Q\nInclude: bank/plain.question.md\n2.  Last.\n____\n"), r.ReadFile)
+	if want := "Quiz title: Q\n1.  Plain?\n____\n2.  Last.\n____\n"; err != nil || string(out) != want {
+		t.Errorf("Text2qti = %q, %v", out, err)
+	}
+
+	write("bank/nested.question.md", "Include: bank/plain.question.md\n")
+	write("bank/settings.question.md", "Quiz title: x\n1.  q\n____\n")
+	write("bank/id.question.md", "Id: 5\n1.  q\n____\n")
+	write("bank/broken.question.md", "1.  q\n*a) a\n*b) b\n")
+	for include, want := range map[string]string{
+		"bank/missing.question.md":  "no such file",
+		"bank/quiz.quiz.md":         "named like name.question.md",
+		"../outside.question.md":    "from the repository root",
+		"bank/nested.question.md":   "cannot include others",
+		"bank/settings.question.md": "questions only",
+		"bank/id.question.md":       "belongs in the quiz",
+		"bank/broken.question.md":   "bank/broken.question.md: line 1",
+	} {
+		q, err := Parse([]byte("Quiz title: Q\nInclude: " + include + "\n"))
+		if err == nil {
+			_, err = Build(q, r)
+		}
+		if err == nil || !strings.Contains(err.Error(), want) {
+			t.Errorf("include %s: %v, want %q", include, err, want)
+		}
+	}
+	if err := (Kind{}).CheckInclude("bank/broken.question.md", r); err == nil {
+		t.Error("CheckInclude passed a broken question file")
+	}
+	if !(Kind{}).Includable("amat.question.md") || (Kind{}).Includable("quiz.quiz.md") {
+		t.Error("Includable")
 	}
 }

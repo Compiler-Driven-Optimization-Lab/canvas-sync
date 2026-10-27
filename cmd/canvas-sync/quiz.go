@@ -24,13 +24,15 @@ func (a *app) quizCmd() *cobra.Command {
 		Short: "Build, convert, check and export quizzes, including as QTI 2.1",
 		Long: `Work with text quizzes: New Quizzes written as name.quiz.md in the
 plain-text format of text2qti (https://github.com/gpoore/text2qti), with
-canvas-sync's extensions for fill in multiple blanks, formula questions and
-more. status, pull and push handle text quizzes like any other file; these
-commands work offline and need no token. quiz qti exports a quiz of either
-form as an IMS QTI 2.1 package.
+canvas-sync's extensions for fill in multiple blanks, formula, matching,
+categorization and ordering questions and more. Include: lines bring in the
+questions of question files (name.question.md), by their path from the
+repository root. status, pull and push handle text quizzes like any other
+file; these commands work offline and need no token. quiz qti exports a
+quiz of either form as an IMS QTI 2.1 package.
 
 -C points at the course repository so that course.yml's file aliases and
-vars apply.`,
+vars apply, and included question files are found.`,
 	}
 	cmd.AddCommand(a.quizBuildCmd(), a.quizConvertCmd(), a.quizCheckCmd(), a.quizQTICmd(), a.quizExportCmd())
 	return cmd
@@ -242,16 +244,21 @@ func (a *app) quizExportCmd() *cobra.Command {
 		Use:   "export <quiz.md>",
 		Short: "Print a text quiz as text2qti reads it, for QTI 1.2",
 		Long: `Print a text quiz in plain text2qti syntax, turning front matter into
-Quiz title: and Quiz description: lines, for building QTI packages with
-text2qti. Fails, listing them, if the quiz uses canvas-sync's extensions.`,
+Quiz title: and Quiz description: lines, and Include: lines into the
+questions they include, for building QTI packages with text2qti. Fails,
+listing them, if the quiz uses canvas-sync's other extensions.`,
 		Example: `  canvas-sync quiz export modules/week-1/quiz-1.quiz.md -o quiz-1.txt && text2qti quiz-1.txt`,
 		Args:    args(cobra.ExactArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
+			r, err := a.quizRenderer()
+			if err != nil {
+				return err
+			}
 			src, err := os.ReadFile(args[0])
 			if err != nil {
 				return err
 			}
-			data, err := quiztext.Text2qti(src)
+			data, err := quiztext.Text2qti(src, r.ReadFile)
 			if err != nil {
 				return fmt.Errorf("%s: %w", args[0], err)
 			}

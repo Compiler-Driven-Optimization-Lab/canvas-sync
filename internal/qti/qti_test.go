@@ -64,6 +64,23 @@ Formula: 1 / (1 - F + F / n)
 Var: F [0, 1] 2
 Var: n [1, 100] 0
 Answers: 5 +- 1%
+
+11. Match each level to its latency.
+Match: L1 -> 1 ns
+Match: DRAM -> 100 ns
+Distractor: 1 s
+
+12. Classify each component.
+Category: Hardware
+    TLB
+Category: Software
+    Scheduler
+Distractor: Coffee
+
+13. Order from fastest to slowest.
+Top label: Fastest
+1)  L1
+2)  DRAM
 `
 
 func export(t *testing.T, src string) *Package {
@@ -103,7 +120,7 @@ func wellFormed(t *testing.T, name string, data []byte) {
 
 func TestExportEveryType(t *testing.T) {
 	p := export(t, sample)
-	if len(p.Files) != 12 { // manifest, test, 10 items
+	if len(p.Files) != 15 { // manifest, test, 13 items
 		t.Fatalf("files: %d", len(p.Files))
 	}
 	for name, data := range p.Files {
@@ -127,6 +144,10 @@ func TestExportEveryType(t *testing.T) {
 		"9": {`baseType="file"`, `<uploadInteraction responseIdentifier="RESPONSE"/>`},
 		"10": {`<templateDeclaration identifier="F"`, `<randomFloat min="0.00" max="1.00"/>`, `<randomInteger min="1" max="100"/>`,
 			`<printedVariable identifier="F"/>`, `<setCorrectResponse identifier="RESPONSE">`, `<equal toleranceMode="relative" tolerance="1 1">`},
+		"11": {`baseType="directedPair"`, `<value>prompt_2 answer_3</value>`, `<simpleAssociableChoice identifier="answer_2" matchMax="2">1 s</simpleAssociableChoice>`,
+			`mappedValue="0.5"`, `<mapResponse identifier="RESPONSE"/>`},
+		"12": {`<matchInteraction responseIdentifier="RESPONSE" shuffle="true" maxAssociations="3">`, `matchMax="0">Software</simpleAssociableChoice>`, `<match>`},
+		"13": {`cardinality="ordered"`, `<orderInteraction responseIdentifier="RESPONSE" shuffle="true">`, `<prompt>Top: Fastest.</prompt>`},
 	} {
 		for _, want := range wants {
 			if !strings.Contains(item(n), want) {
@@ -146,7 +167,7 @@ func TestExportEveryType(t *testing.T) {
 			t.Errorf("test lacks %s:\n%s", want, test)
 		}
 	}
-	if m := string(p.Files["imsmanifest.xml"]); !strings.Contains(m, `type="imsqti_test_xmlv2p1"`) || strings.Count(m, `type="imsqti_item_xmlv2p1"`) != 10 {
+	if m := string(p.Files["imsmanifest.xml"]); !strings.Contains(m, `type="imsqti_test_xmlv2p1"`) || strings.Count(m, `type="imsqti_item_xmlv2p1"`) != 13 {
 		t.Errorf("manifest:\n%s", m)
 	}
 
@@ -155,7 +176,7 @@ func TestExportEveryType(t *testing.T) {
 		t.Fatal(err)
 	}
 	z, err := zip.NewReader(bytes.NewReader(buf.Bytes()), int64(buf.Len()))
-	if err != nil || len(z.File) != 12 || z.File[0].Name != "imsmanifest.xml" {
+	if err != nil || len(z.File) != 15 || z.File[0].Name != "imsmanifest.xml" {
 		t.Errorf("zip: %v, %d files", err, len(z.File))
 	}
 }

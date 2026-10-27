@@ -51,6 +51,7 @@ func (c Course) URL() string {
 }
 
 type Renderer struct {
+	root    string
 	cfg     Config
 	course  Course
 	md      goldmark.Markdown
@@ -65,6 +66,7 @@ const (
 
 func New(root string, cfg Config, course Course) (*Renderer, error) {
 	r := &Renderer{
+		root:   root,
 		cfg:    cfg,
 		course: course,
 		md: goldmark.New(
@@ -184,6 +186,15 @@ func (r *Renderer) Fragment(markdown string) (string, error) {
 // Template executes text as a template over the course vars.
 func (r *Renderer) Template(name, text string) (string, error) {
 	return r.execute(name, text, Page{Vars: r.course.Vars, Course: r.course})
+}
+
+// ReadFile reads a file of the course repository by its path from the
+// root, which must not lead outside it.
+func (r *Renderer) ReadFile(p string) ([]byte, error) {
+	if !filepath.IsLocal(filepath.FromSlash(p)) {
+		return nil, fmt.Errorf("%s is not a path inside the course repository", p)
+	}
+	return os.ReadFile(filepath.Join(r.root, filepath.FromSlash(p)))
 }
 
 // execute runs one header value as a template.

@@ -16,6 +16,11 @@
 //   - file types for uploads (^^^^ pdf, zip) and several numerical answers
 //   - numerical answers to significant digits or decimal places
 //     (= 1.345 sig 4, = 1.35 dp 2) and exact decimals (= 1.5)
+//   - matching (Match: prompt -> answer), categorization (Category: with
+//     its items indented below) and ordering (1), 2), ... in order)
+//     questions, with Distractor: lines for wrong answers or items
+//   - Include: lines naming question files (name.question.md) by their path
+//     from the repository root, whose questions take the line's place
 //   - ```item blocks holding a New Quizzes item verbatim, for questions the
 //     format cannot express and for stimuli and bank entries
 package quiztext
@@ -59,8 +64,12 @@ const (
 	Upload   = "file-upload"
 	Formula  = "formula"
 	Fill     = "fill-blanks"
+	Matching = "matching"
+	Category = "categorization"
+	Ordering = "ordering"
 	Verbatim = "item"
 	Stimulus = "stimulus" // a text region
+	Include  = "include"  // an Include: line, before Build replaces it
 )
 
 type Question struct {
@@ -78,10 +87,30 @@ type Question struct {
 	Formula *FormulaAnswer
 	Item    *newquiz.Item // Verbatim
 
+	Matches     []Match   // Matching
+	Categories  []*Group  // Category
+	Distractors []string  // Matching answers or Category items that are wrong
+	Order       []string  // Ordering: the choices in order, Markdown
+	Labels      [2]string // Ordering: the top and bottom labels
+	Path        string    // Include: the question file, from the repository root
+	File        string    // the question file this came from; empty for the quiz's own
+
 	Feedback  string // ... after the question text
 	Correct   string // +
 	Incorrect string // -
 	Solution  string // !; an essay's grader notes
+}
+
+// Match pairs a matching question's prompt with its answer, both plain
+// text.
+type Match struct {
+	Prompt, Answer string
+}
+
+// Group is a category and the items that belong in it, plain text.
+type Group struct {
+	Name  string
+	Items []string
 }
 
 type Answer struct {
@@ -178,6 +207,13 @@ var patterns = []pattern{
 	ext(pat("formula", `[Ff]ormula:`, single)),
 	ext(pat("var", `[Vv]ar:`, single)),
 	ext(pat("answers", `[Aa]nswers:`, single)),
+	ext(pat("match", `[Mm]atch:`, single)),
+	ext(pat("category", `[Cc]ategory:`, single)),
+	ext(pat("distractor", `[Dd]istractor:`, single)),
+	ext(pat("order", `\d+\)`, multiPara)),
+	ext(pat("top_label", `[Tt]op label:`, single)),
+	ext(pat("bottom_label", `[Bb]ottom label:`, single)),
+	ext(pat("include", `[Ii]nclude:`, single)),
 }
 
 var extLabels = map[string]string{
@@ -186,6 +222,13 @@ var extLabels = map[string]string{
 	"answers":      "Answers: line",
 	"upload_types": "file types after ^^^^",
 	"item_id":      "Id: line",
+	"match":        "matching question",
+	"category":     "categorization question",
+	"distractor":   "Distractor: line",
+	"order":        "ordering question",
+	"top_label":    "Top label: line",
+	"bottom_label": "Bottom label: line",
+	"include":      "Include: line",
 }
 
 var quizOptions = []string{"shuffle answers", "show correct answers", "one question at a time", "can't go back"}
@@ -289,11 +332,25 @@ func (p *parser) run(lines []string, first int) error {
 			case paragraph:
 				text, next = gatherTitle(lines, i, text)
 			}
+			var items []string
+			if pt.name == "category" {
+				items, next = indented(lines, i+1)
+			}
 			if pt.ext {
 				p.quiz.Extensions = append(p.quiz.Extensions, Extension{num, extLabels[pt.name]})
 			}
 			if err := p.apply(pt.name, text, num); err != nil {
 				return &lineError{num, err}
+			}
+			switch pt.name {
+			case "category":
+				g := p.q.Categories[len(p.q.Categories)-1]
+				g.Items = items
+			case "order":
+				n, _ := strconv.Atoi(strings.TrimSuffix(strings.TrimSpace(line[:loc[1]]), ")"))
+				if want := len(p.q.Order); n != want {
+					return &lineError{num, fmt.Errorf("number ordering choices 1), 2), ... in their order; expected %d)", want)}
+				}
 			}
 			i = next
 			break
@@ -309,6 +366,21 @@ func (p *parser) run(lines []string, first int) error {
 		return &lineError{p.attrLine, errors.New("Title:, Points: and Id: must come before a question")}
 	}
 	return nil
+}
+
+// indented reads the non-blank lines from i that are indented, trimmed,
+// such as a category's items. It returns them and the index of the next
+// line.
+func indented(lines []string, i int) ([]string, int) {
+	var out []string
+	for ; i < len(lines); i++ {
+		line := lines[i]
+		if strings.TrimSpace(line) == "" || (line[0] != ' ' && line[0] != '\t') {
+			break
+		}
+		out = append(out, strings.TrimSpace(line))
+	}
+	return out, i
 }
 
 // fence reads a ```item block holding a verbatim New Quizzes item.
@@ -478,6 +550,44 @@ func (p *parser) apply(name, text string, line int) error {
 			p.q.Type = Stimulus
 		}
 		p.q.Text = text
+	case "match":
+		if err := setType(Matching); err != nil {
+			return err
+		}
+		prompt, answer, ok := strings.Cut(text, "->")
+		prompt, answer = strings.TrimSpace(prompt), strings.TrimSpace(answer)
+		if !ok || prompt == "" || answer == "" {
+			return errors.New(`expected "Match: <prompt> -> <answer>"`)
+		}
+		q.Matches = append(q.Matches, Match{prompt, answer})
+	case "category":
+		if err := setType(Category); err != nil {
+			return err
+		}
+		q.Categories = append(q.Categories, &Group{Name: text})
+	case "distractor":
+		if err := needQ(); err != nil {
+			return err
+		}
+		q.Distractors = append(q.Distractors, text)
+	case "order":
+		if err := setType(Ordering); err != nil {
+			return err
+		}
+		q.Order = append(q.Order, text)
+	case "top_label", "bottom_label":
+		if err := setType(Ordering); err != nil {
+			return err
+		}
+		q.Labels[map[string]int{"top_label": 0, "bottom_label": 1}[name]] = text
+	case "include":
+		if p.title != "" || p.points != "" || p.id != "" {
+			return errors.New("Title:, Points: and Id: belong in the question file, not before Include:")
+		}
+		if err := p.start(line, ""); err != nil {
+			return err
+		}
+		p.q.Type, p.q.Path = Include, text
 	case "start_group", "end_group", "group_pick", "group_points":
 		return errors.New("question groups become item banks in New Quizzes, which the API cannot create; add the bank in Canvas")
 	}
@@ -530,6 +640,9 @@ func (p *parser) finish(line int) error {
 		q.Type = Fill
 		p.quiz.Extensions = append(p.quiz.Extensions, Extension{q.Line, "fill in multiple blanks"})
 	}
+	if len(q.Distractors) > 0 && q.Type != Matching && q.Type != Category {
+		return fail("Distractor: lines belong in matching and categorization questions")
+	}
 	correct := 0
 	for _, c := range q.Choices {
 		if c.Correct {
@@ -550,6 +663,20 @@ func (p *parser) finish(line int) error {
 	case Multi:
 		if len(q.Choices) < 2 || correct < 1 {
 			return fail("a multiple answers question needs at least two choices and one marked [*]")
+		}
+	case Matching:
+		if len(q.Matches) == 0 {
+			return fail("a matching question needs Match: lines")
+		}
+	case Category:
+		for _, g := range q.Categories {
+			if len(g.Items) == 0 {
+				return fail("category %q needs its items on indented lines below it", g.Name)
+			}
+		}
+	case Ordering:
+		if len(q.Order) < 2 {
+			return fail("an ordering question needs at least two choices, 1), 2), ...")
 		}
 	case Formula:
 		f := q.Formula

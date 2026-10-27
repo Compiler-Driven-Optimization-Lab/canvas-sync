@@ -215,6 +215,31 @@ func convertItem(it newquiz.Item, n int) (string, bool) {
 		}
 		question(text)
 		writeFeedback(&b, "...", feedback["neutral"])
+	case "matching":
+		lines, ok := matchingLines(data, scoring, e["scoring_algorithm"])
+		if !ok {
+			return "", false
+		}
+		question(toMarkdown(body))
+		writeFeedback(&b, "...", feedback["neutral"])
+		b.WriteString(lines)
+	case "categorization":
+		lines, ok := categoryLines(data, scoring)
+		if !ok {
+			return "", false
+		}
+		question(toMarkdown(body))
+		writeFeedback(&b, "...", feedback["neutral"])
+		b.WriteString(lines)
+	case "ordering":
+		props, _ := e["properties"].(map[string]any)
+		lines, ok := orderLines(data, scoring, props)
+		if !ok {
+			return "", false
+		}
+		question(toMarkdown(body))
+		writeFeedback(&b, "...", feedback["neutral"])
+		b.WriteString(lines)
 	case "formula":
 		v, _ := scoring["value"].(map[string]any)
 		lines, ok := formulaLines(v)
@@ -423,6 +448,133 @@ func unquoteMeta(s string) string {
 		b.WriteByte(s[i])
 	}
 	return b.String()
+}
+
+// oneLine reports whether s fits on a line of plain text.
+func oneLine(s string) bool {
+	return strings.TrimSpace(s) == s && s != "" && !strings.Contains(s, "\n")
+}
+
+// matchingLines writes a matching question's Match: and Distractor: lines.
+func matchingLines(data, scoring map[string]any, algorithm any) (string, bool) {
+	value, _ := scoring["value"].(map[string]any)
+	prompts, _ := data["questions"].([]any)
+	answers, _ := data["answers"].([]any)
+	if algorithm != "PartialDeep" || len(prompts) == 0 {
+		return "", false
+	}
+	var b strings.Builder
+	used := map[string]bool{}
+	for _, p := range prompts {
+		pm, _ := p.(map[string]any)
+		prompt, _ := pm["item_body"].(string)
+		answer, _ := value[fmt.Sprint(pm["id"])].(string)
+		if !oneLine(prompt) || !oneLine(answer) || strings.Contains(prompt, "->") {
+			return "", false
+		}
+		b.WriteString("Match: " + prompt + " -> " + answer + "\n")
+		used[answer] = true
+	}
+	for _, a := range answers {
+		answer, _ := a.(string)
+		if !used[answer] {
+			if !oneLine(answer) {
+				return "", false
+			}
+			b.WriteString("Distractor: " + answer + "\n")
+			used[answer] = true
+		}
+	}
+	return b.String(), true
+}
+
+// categoryLines writes a categorization question's categories, each with
+// its items indented below, and its Distractor: lines.
+func categoryLines(data, scoring map[string]any) (string, bool) {
+	categories, _ := data["categories"].(map[string]any)
+	items, _ := data["distractors"].(map[string]any)
+	order, _ := data["category_order"].([]any)
+	values, _ := scoring["value"].([]any)
+	if scoring["score_method"] != "all_or_nothing" || len(order) == 0 || len(order) != len(values) {
+		return "", false
+	}
+	text := func(parts map[string]any, id any) (string, bool) {
+		pm, _ := parts[fmt.Sprint(id)].(map[string]any)
+		s, _ := pm["item_body"].(string)
+		return s, oneLine(s)
+	}
+	members := map[string][]any{}
+	for _, v := range values {
+		vm, _ := v.(map[string]any)
+		sd, _ := vm["scoring_data"].(map[string]any)
+		list, _ := sd["value"].([]any)
+		if vm["scoring_algorithm"] != "AllOrNothing" || len(list) == 0 {
+			return "", false
+		}
+		members[fmt.Sprint(vm["id"])] = list
+	}
+	var b strings.Builder
+	placed := map[string]bool{}
+	for _, id := range order {
+		name, ok := text(categories, id)
+		if !ok || members[fmt.Sprint(id)] == nil {
+			return "", false
+		}
+		b.WriteString("Category: " + name + "\n")
+		for _, m := range members[fmt.Sprint(id)] {
+			item, ok := text(items, m)
+			if !ok {
+				return "", false
+			}
+			b.WriteString("    " + item + "\n")
+			placed[fmt.Sprint(m)] = true
+		}
+	}
+	var rest []string
+	for id := range items {
+		if placed[id] {
+			continue
+		}
+		item, ok := text(items, id)
+		if !ok {
+			return "", false
+		}
+		rest = append(rest, item)
+	}
+	sort.Strings(rest)
+	for _, item := range rest {
+		b.WriteString("Distractor: " + item + "\n")
+	}
+	return b.String(), true
+}
+
+// orderLines writes an ordering question's choices, 1), 2), ..., and its
+// labels.
+func orderLines(data, scoring, props map[string]any) (string, bool) {
+	choices, _ := data["choices"].(map[string]any)
+	order, _ := scoring["value"].([]any)
+	top, _ := props["top_label"].(string)
+	bottom, _ := props["bottom_label"].(string)
+	if len(order) < 2 || len(order) != len(choices) || props["include_labels"] != (top != "" || bottom != "") ||
+		strings.Contains(top+bottom, "\n") || props["display_answers_paragraph"] == true {
+		return "", false
+	}
+	var b strings.Builder
+	if top != "" {
+		b.WriteString("Top label: " + top + "\n")
+	}
+	if bottom != "" {
+		b.WriteString("Bottom label: " + bottom + "\n")
+	}
+	for i, id := range order {
+		cm, _ := choices[fmt.Sprint(id)].(map[string]any)
+		body, ok := cm["item_body"].(string)
+		if !ok {
+			return "", false
+		}
+		writeBlock(&b, strconv.Itoa(i+1)+")", toMarkdown(body))
+	}
+	return b.String(), true
 }
 
 func formulaLines(v map[string]any) (string, bool) {
