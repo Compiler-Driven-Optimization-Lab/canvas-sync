@@ -129,3 +129,60 @@ func TestQuestionFiles(t *testing.T) {
 		t.Errorf("check = %v:\n%s", err, out.String())
 	}
 }
+
+// mv keeps Markdown links working: links to moved files, and a moved
+// page's ./ links.
+func TestMvRewritesLinks(t *testing.T) {
+	t.Setenv("CANVAS_TOKEN", "")
+	root := t.TempDir()
+	ctx := context.Background()
+	var out bytes.Buffer
+	cs := func(args ...string) {
+		t.Helper()
+		out.Reset()
+		if err := run(ctx, append([]string{"-C", root}, args...), &out, &out); err != nil {
+			t.Fatalf("%v: %v\n%s", args, err, out.String())
+		}
+	}
+	write := func(p, data string) {
+		t.Helper()
+		file := filepath.Join(root, filepath.FromSlash(p))
+		if err := os.MkdirAll(filepath.Dir(file), 0o755); err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(file, []byte(data), 0o644); err != nil {
+			t.Fatal(err)
+		}
+	}
+	read := func(p string) string {
+		t.Helper()
+		data, err := os.ReadFile(filepath.Join(root, filepath.FromSlash(p)))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	cs("init", "https://canvas.example.edu/courses/1")
+	cs("new", "module", "Week 1")
+	write("modules/week-1/syllabus.pdf", "%PDF-1.4\n")
+	write("modules/week-1/notes.pdf", "%PDF-1.4\n")
+	write("modules/week-1/intro.page.md", "---\ntitle: Intro\n---\n[Syllabus](./syllabus.pdf), [notes](./notes.pdf), [also](modules/week-1/syllabus.pdf)\n")
+	write("bank/q.question.md", "1.  Read [the syllabus](modules/week-1/syllabus.pdf).\n____\n")
+	write("modules/week-1/module.yml", read("modules/week-1/module.yml")+"  - intro.page.md\n  - syllabus.pdf\n  - notes.pdf\n")
+	cs("check")
+
+	cs("mv", filepath.Join(root, "modules", "week-1", "syllabus.pdf"), filepath.Join(root, "modules", "week-1", "docs", "syllabus.pdf"))
+	if got, want := read("modules/week-1/intro.page.md"), "[Syllabus](./docs/syllabus.pdf), [notes](./notes.pdf), [also](modules/week-1/docs/syllabus.pdf)"; !strings.Contains(got, want) {
+		t.Errorf("intro.page.md =\n%s", got)
+	}
+	if got := read("bank/q.question.md"); !strings.Contains(got, "(modules/week-1/docs/syllabus.pdf)") {
+		t.Errorf("q.question.md =\n%s", got)
+	}
+
+	cs("mv", filepath.Join(root, "modules", "week-1", "intro.page.md"), filepath.Join(root, "unfiled", "intro.page.md"))
+	if got, want := read("unfiled/intro.page.md"), "[Syllabus](../modules/week-1/docs/syllabus.pdf), [notes](../modules/week-1/notes.pdf)"; !strings.Contains(got, want) {
+		t.Errorf("moved intro.page.md =\n%s", got)
+	}
+	write("modules/week-1/module.yml", strings.Replace(read("modules/week-1/module.yml"), "  - ../../unfiled/intro.page.md\n", "  - /unfiled/intro.page.md\n", 1))
+	cs("check")
+}

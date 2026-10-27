@@ -8,12 +8,14 @@ import (
 	"os/exec"
 	"path"
 	"path/filepath"
+	"sort"
 	"strings"
 
 	"github.com/spf13/cobra"
 
 	"cdol-infra-canvas/internal/modules"
 	"cdol-infra-canvas/internal/quiztext"
+	"cdol-infra-canvas/internal/render"
 	"cdol-infra-canvas/internal/syncer"
 )
 
@@ -24,9 +26,10 @@ func (a *app) mvCmd() *cobra.Command {
 		Long: `Move a file, or a directory such as a module, and move the sync state of
 every file in it, so the next push updates the same Canvas objects instead
 of deleting them and creating others. Module files that list moved content,
-moved modules' own references, and the Include: lines of quizzes that
-include moved question files are rewritten to match. Uses git mv when the
-path is tracked.
+moved modules' own references, the Include: lines of quizzes that include
+moved question files, and Markdown links to moved files (and the ./ links
+of moved Markdown files) are rewritten to match. Uses git mv when the path
+is tracked.
 
 Moving content to another module's directory does not change which module
 lists it in Canvas; edit the module.yml files for that.`,
@@ -159,6 +162,9 @@ func (a *app) relink(cmd *cobra.Command, moves map[string]string) error {
 		}
 		fmt.Fprintf(cmd.ErrOrStderr(), "updated %s\n", p)
 	}
+	if err := a.moveLinks(cmd, files, origin, moved); err != nil {
+		return err
+	}
 	for _, p := range files["quizzes"] {
 		if !strings.HasSuffix(p, ".md") {
 			continue
@@ -176,6 +182,61 @@ func (a *app) relink(cmd *cobra.Command, moves map[string]string) error {
 			return err
 		}
 		fmt.Fprintf(cmd.ErrOrStderr(), "updated %s\n", p)
+	}
+	return nil
+}
+
+// moveLinks rewrites the links of every Markdown file, content and
+// question files alike, to files that moved, and the ./ links of Markdown
+// files that moved themselves. origin maps a moved file's new path to its
+// old one.
+func (a *app) moveLinks(cmd *cobra.Command, files map[string][]string, origin map[string]string, moved func(string) string) error {
+	var markdown []string
+	for _, paths := range files {
+		for _, p := range paths {
+			if strings.HasSuffix(p, ".md") {
+				markdown = append(markdown, p)
+			}
+		}
+	}
+	err := filepath.WalkDir(a.dir, func(abs string, d fs.DirEntry, err error) error {
+		if err != nil {
+			return err
+		}
+		if d.IsDir() && abs != a.dir && strings.HasPrefix(d.Name(), ".") {
+			return filepath.SkipDir
+		}
+		if !d.IsDir() && strings.HasSuffix(d.Name(), quiztext.QuestionSuffix) {
+			rel, err := filepath.Rel(a.dir, abs)
+			if err != nil {
+				return err
+			}
+			markdown = append(markdown, filepath.ToSlash(rel))
+		}
+		return nil
+	})
+	if err != nil {
+		return err
+	}
+	sort.Strings(markdown)
+	for _, p := range markdown {
+		oldPath := p
+		if o, ok := origin[p]; ok {
+			oldPath = o
+		}
+		file := filepath.Join(a.dir, filepath.FromSlash(p))
+		data, err := os.ReadFile(file)
+		if err != nil {
+			return err
+		}
+		updated, changed := render.MoveLinks(data, dirOf(oldPath), dirOf(p), moved)
+		if !changed {
+			continue
+		}
+		if err := os.WriteFile(file, updated, 0o644); err != nil {
+			return err
+		}
+		fmt.Fprintf(cmd.ErrOrStderr(), "updated links in %s\n", p)
 	}
 	return nil
 }
