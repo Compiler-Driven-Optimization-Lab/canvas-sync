@@ -82,14 +82,14 @@ type Item struct {
 	ID     string // Canvas ID; empty for files never pushed
 	Change Change
 
-	local  []byte       // contents to push (rendered for Markdown); nil when absent or not read
-	hash   string       // hash of local, and of attrs when there are any
+	local []byte // contents to push (rendered for Markdown); nil when absent or not read
+	hash  string // hash of local, and of attrs when there are any
 	// content is the hash of local alone, and attrs the settings of a
 	// Located kind's file (see kind.Located).
 	content string
 	attrs   map[string]string
-	remote *kind.Remote // nil when absent from Canvas
-	order  int          // the target's position, the order items are synced in
+	remote  *kind.Remote // nil when absent from Canvas
+	order   int          // the target's position, the order items are synced in
 }
 
 type Syncer struct {
