@@ -125,3 +125,13 @@ func TestInitWithoutAccess(t *testing.T) {
 		t.Errorf("output = %q", out.String())
 	}
 }
+
+func TestVersionFlag(t *testing.T) {
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"--version"}, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	if !strings.HasPrefix(out.String(), "canvas-sync ") || !strings.Contains(out.String(), "(go") {
+		t.Errorf("--version printed %q", out.String())
+	}
+}

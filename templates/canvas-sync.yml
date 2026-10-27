@@ -74,7 +74,8 @@ canvas:build:
     # The job token reads projects on this instance that allow it.
     - case "$repo" in "$CI_SERVER_URL"/*) repo="${CI_SERVER_PROTOCOL}://gitlab-ci-token:${CI_JOB_TOKEN}@${repo#*://}" ;; esac
     - git clone --quiet --depth 1 --branch "$[[ inputs.tool-ref ]]" "$repo" /tmp/canvas-sync
-    - (cd /tmp/canvas-sync && go build -o "$CANVAS_SYNC_BIN" ./cmd/canvas-sync)
+    - (cd /tmp/canvas-sync && go build -ldflags "-X main.version=$(git describe --tags --always --dirty)" -o "$CANVAS_SYNC_BIN" ./cmd/canvas-sync)
+    - '"$CANVAS_SYNC_BIN" --version'
     - cp -r /tmp/canvas-sync/scripts "$CANVAS_SYNC_SCRIPTS"
   artifacts:
     paths:

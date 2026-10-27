@@ -103,9 +103,11 @@ Commands that talk to Canvas read an API access token from CANVAS_TOKEN
   canvas-sync push --dry-run
   canvas-sync new page "Week 3 overview" -m modules/week-3
   canvas-sync push modules/week-3`,
+		Version:       versionString(),
 		SilenceUsage:  true, // runtime errors are not usage errors
 		SilenceErrors: true, // main prints them once
 	}
+	root.SetVersionTemplate("canvas-sync {{.Version}}\n")
 	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
 	root.PersistentFlags().StringVarP(&a.dir, "dir", "C", ".", "course repository `root`, which holds course.yml")
 	root.AddGroup(
