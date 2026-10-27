@@ -120,3 +120,43 @@ func TestFragmentResolvesLinksWithoutStyles(t *testing.T) {
 		t.Errorf("Template = %q, %v", v, err)
 	}
 }
+
+func TestLinksToRepositoryFiles(t *testing.T) {
+	var asked []string
+	files := func(p string, image bool) (string, bool, error) {
+		asked = append(asked, p)
+		switch p {
+		case "modules/week-1/syllabus.pdf", "unfiled/logo.png":
+			u := "/courses/1/files/9"
+			if image {
+				u += "/preview"
+			}
+			return u, true, nil
+		}
+		return "", false, nil
+	}
+	r := newRenderer(t, nil).In("modules/week-1", files)
+	got, err := r.Fragment("[the syllabus](syllabus.pdf) ![logo](../../unfiled/logo.png) [root](/unfiled/logo.png) " +
+		"[page](/courses/1/pages/x) [web](https://example.com/a.pdf) [anchor](#top)")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{`<a href="/courses/1/files/9">the syllabus</a>`, `<img src="/courses/1/files/9/preview" alt="logo"/>`,
+		`<a href="/courses/1/files/9">root</a>`, `<a href="/courses/1/pages/x">page</a>`, `href="https://example.com/a.pdf"`, `href="#top"`} {
+		if !strings.Contains(got, want) {
+			t.Errorf("rendered lacks %s:\n%s", want, got)
+		}
+	}
+	if strings.Join(asked, " ") != "modules/week-1/syllabus.pdf unfiled/logo.png unfiled/logo.png courses/1/pages/x" {
+		t.Errorf("asked about %q", asked)
+	}
+	for _, md := range []string{"[x](missing.pdf)", "[x](../../../outside.pdf)"} {
+		if _, err := r.Fragment(md); err == nil {
+			t.Errorf("%s rendered without an error", md)
+		}
+	}
+	// Without a linker, as for quizzes compiled on their own, links stay.
+	if got, err := newRenderer(t, nil).Fragment("[x](missing.pdf)"); err != nil || !strings.Contains(got, `href="missing.pdf"`) {
+		t.Errorf("Fragment = %q, %v", got, err)
+	}
+}

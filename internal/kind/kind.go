@@ -179,6 +179,10 @@ type Renderer interface {
 	// ReadFile reads a file of the course repository, by its slash-separated
 	// path from the root, for content that includes other files.
 	ReadFile(path string) ([]byte, error)
+	// In returns a renderer for a file in dir ("" for the root), whose
+	// links to repository files, relative to dir or from the root with a
+	// leading slash, files resolves to their Canvas URLs.
+	In(dir string, files FileLinker) Renderer
 }
 
 // Includer is implemented by kinds whose files include other files, such
@@ -191,6 +195,11 @@ type Includer interface {
 	// CheckInclude validates an includable file, by its repository path.
 	CheckInclude(path string, r Renderer) error
 }
+
+// FileLinker resolves a link to a repository file, given by its path from
+// the root, to its Canvas URL (an image's preview URL when image is set).
+// ok is false when the path is not a file that canvas-sync uploads.
+type FileLinker func(path string, image bool) (url string, ok bool, err error)
 
 // Compiler is implemented by kinds whose Markdown sources compile to their
 // own file format rather than to an HTML page.

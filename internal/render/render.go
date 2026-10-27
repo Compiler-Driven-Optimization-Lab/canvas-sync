@@ -4,15 +4,18 @@
 // Canvas strips <style> elements and offers courses no stylesheet, so all
 // styling must be inline. Markdown supplies the prose; the renderer adds a
 // configured style attribute to each element it produces, resolves file:
-// and page: links, and optionally wraps the result in a layout that holds
-// the hand-written Canvas markup (banners, navigation, footers).
+// and page: links and links to files in the repository, and optionally
+// wraps the result in a layout that holds the hand-written Canvas markup
+// (banners, navigation, footers).
 package render
 
 import (
 	"bytes"
 	"errors"
 	"fmt"
+	"net/url"
 	"os"
+	"path"
 	"path/filepath"
 	"strings"
 	"text/template"
@@ -23,6 +26,7 @@ import (
 	"golang.org/x/net/html"
 	"golang.org/x/net/html/atom"
 
+	"cdol-infra-canvas/internal/kind"
 	"cdol-infra-canvas/internal/resource"
 )
 
@@ -56,6 +60,8 @@ type Renderer struct {
 	course  Course
 	md      goldmark.Markdown
 	layouts *template.Template // nil without a layouts directory
+	dir     string             // the rendered file's directory, see In
+	files   kind.FileLinker    // nil leaves links to files as written
 }
 
 // Header keys consumed by the renderer rather than sent to Canvas.
@@ -183,6 +189,14 @@ func (r *Renderer) Fragment(markdown string) (string, error) {
 	return r.decorate(strings.TrimSuffix(md.String(), "\n"), false)
 }
 
+// In returns a renderer for a file in dir, which resolves links to
+// repository files with files.
+func (r *Renderer) In(dir string, files kind.FileLinker) kind.Renderer {
+	c := *r
+	c.dir, c.files = dir, files
+	return &c
+}
+
 // Template executes text as a template over the course vars.
 func (r *Renderer) Template(name, text string) (string, error) {
 	return r.execute(name, text, Page{Vars: r.course.Vars, Course: r.course})
@@ -249,7 +263,7 @@ func (r *Renderer) decorateElement(n *html.Node, styled bool) error {
 		a := &n.Attr[i]
 		switch a.Key {
 		case "href", "src":
-			v, err := r.resolve(a.Val)
+			v, err := r.resolve(a.Val, n.Data == "img")
 			if err != nil {
 				return err
 			}
@@ -268,14 +282,46 @@ func (r *Renderer) decorateElement(n *html.Node, styled bool) error {
 	return nil
 }
 
-func (r *Renderer) resolve(v string) (string, error) {
+func (r *Renderer) resolve(v string, image bool) (string, error) {
 	switch {
 	case strings.HasPrefix(v, "file:"):
 		return r.file(strings.TrimPrefix(v, "file:"))
 	case strings.HasPrefix(v, "page:"):
 		return r.page(strings.TrimPrefix(v, "page:")), nil
 	}
-	return v, nil
+	return r.repoFile(v, image)
+}
+
+// repoFile resolves a link to a file in the repository: a path relative to
+// the rendered file's directory, or from the root with a leading slash. A
+// leading slash may also start a Canvas path (/courses/1/pages/x), which
+// is kept when no repository file has it; a relative link must name one.
+func (r *Renderer) repoFile(v string, image bool) (string, error) {
+	u, err := url.Parse(v)
+	if r.files == nil || err != nil || u.Scheme != "" || u.Host != "" || u.Path == "" || strings.HasPrefix(v, "//") {
+		return v, nil
+	}
+	p := path.Join(r.dir, u.Path)
+	rooted := strings.HasPrefix(u.Path, "/")
+	if rooted {
+		p = path.Clean(strings.TrimPrefix(u.Path, "/"))
+	}
+	if !filepath.IsLocal(filepath.FromSlash(p)) {
+		if rooted {
+			return v, nil
+		}
+		return "", fmt.Errorf("link %s leads outside the course repository", v)
+	}
+	link, ok, err := r.files(p, image)
+	switch {
+	case err != nil:
+		return "", err
+	case ok:
+		return link, nil
+	case rooted:
+		return v, nil
+	}
+	return "", fmt.Errorf("link %s: %s is not a file canvas-sync uploads (files go under modules/ or unfiled/)", v, p)
 }
 
 func (r *Renderer) file(alias string) (string, error) {
