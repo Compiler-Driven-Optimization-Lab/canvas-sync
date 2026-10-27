@@ -237,13 +237,48 @@ canvas-sync quiz convert --write modules/w1/quiz-1.quiz.yml  # replace a pulled 
 canvas-sync quiz build modules/w1/quiz-1.quiz.md         # print the structured .yml it compiles to
 canvas-sync quiz check modules/*/*.quiz.md               # validate
 canvas-sync quiz check --text2qti modules/w1/x.quiz.md   # also reject extensions
-canvas-sync quiz export modules/w1/x.quiz.md > x.txt     # a file text2qti reads, for QTI export
+canvas-sync quiz export modules/w1/x.quiz.md > x.txt     # a file text2qti reads, for QTI 1.2
+canvas-sync quiz qti modules/w1/x.quiz.md -o x.zip       # an IMS QTI 2.1 package
 ```
 
 `convert` turns HTML into Markdown (dropping styling), questions with no
 text form into ` ```item ` blocks, and Canvas's default "Question N" titles
 into titles taken from the question text. Its output always compiles. The
 first push after converting rewrites the items' HTML once.
+
+### QTI 2.1
+
+`canvas-sync quiz qti` writes any quiz, text or structured, as an IMS QTI
+2.1 content package (`imsmanifest.xml`, an `assessmentTest`, and an
+`assessmentItem` per question) that validates against the QTI 2.1 and IMS
+Content Packaging schemas. Questions keep their scoring as response
+processing, each worth its points:
+
+| New Quizzes | QTI 2.1 |
+|---|---|
+| multiple choice, true/false | `choiceInteraction`, matched against the correct response |
+| multiple answers | `choiceInteraction` with a mapping: each correct choice adds, each wrong one takes away, never below zero |
+| numeric: exact, margin, range, precise | `textEntryInteraction` with `equal` (exact, absolute or relative tolerance), `gte`/`lte`, `equalRounded` |
+| fill in multiple blanks | a `textEntryInteraction` or `inlineChoiceInteraction` per blank, sharing the points; exact answers by `stringMatch`, contains and regular expressions by `patternMatch` |
+| formula | template variables drawn from each variable's range, the answer computed with QTI's math operators, rounded as Canvas rounds its solutions |
+| essay, file upload | `extendedTextInteraction` and `uploadInteraction`, left for a grader; an essay's grader notes become a scorer-only `rubricBlock` |
+| stimulus | an item with nothing to answer (QTI 2.1 has no shared stimuli) |
+| feedback | `modalFeedback`: general, on correct and incorrect answers, and on particular choices |
+
+Canvas HTML is reduced to the XHTML subset QTI allows: styles and
+attributes other than `class` go, unsupported elements give way to their
+content, and relative links and images become absolute under the course's
+`base_url` (they are not packaged). What QTI cannot express is printed as a
+warning: answers within an edit distance (exported as exact matches,
+ignoring case), regular expressions XML Schema patterns cannot express
+(word boundaries, lookaround, backreferences, lazy quantifiers or flags,
+left for a grader), restricted upload types, and item-bank entries (left
+out).
+
+Canvas's own QTI 2.1 import reads only choice questions, turning text
+entry questions into essays and dropping fill-in-the-blank ones, so to move
+a quiz into another Canvas course use `quiz export` and text2qti (QTI 1.2),
+or push the quiz file to that course.
 
 ### Modules
 

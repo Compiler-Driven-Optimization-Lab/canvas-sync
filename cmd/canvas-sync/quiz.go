@@ -13,6 +13,7 @@ import (
 	"cdol-infra-canvas/internal/course"
 	"cdol-infra-canvas/internal/kind"
 	"cdol-infra-canvas/internal/newquiz"
+	"cdol-infra-canvas/internal/qti"
 	"cdol-infra-canvas/internal/quiztext"
 	"cdol-infra-canvas/internal/render"
 )
@@ -20,17 +21,18 @@ import (
 func (a *app) quizCmd() *cobra.Command {
 	cmd := &cobra.Command{
 		Use:   "quiz",
-		Short: "Build, convert, check and export text quizzes",
+		Short: "Build, convert, check and export quizzes, including as QTI 2.1",
 		Long: `Work with text quizzes: New Quizzes written as name.quiz.md in the
 plain-text format of text2qti (https://github.com/gpoore/text2qti), with
 canvas-sync's extensions for fill in multiple blanks, formula questions and
 more. status, pull and push handle text quizzes like any other file; these
-commands work offline and need no token.
+commands work offline and need no token. quiz qti exports a quiz of either
+form as an IMS QTI 2.1 package.
 
 -C points at the course repository so that course.yml's file aliases and
 vars apply.`,
 	}
-	cmd.AddCommand(a.quizBuildCmd(), a.quizConvertCmd(), a.quizCheckCmd(), a.quizExportCmd())
+	cmd.AddCommand(a.quizBuildCmd(), a.quizConvertCmd(), a.quizCheckCmd(), a.quizQTICmd(), a.quizExportCmd())
 	return cmd
 }
 
@@ -167,11 +169,78 @@ read, so that the quiz can be exported for other tools.`,
 	return cmd
 }
 
+func (a *app) quizQTICmd() *cobra.Command {
+	var out string
+	cmd := &cobra.Command{
+		Use:   "qti <quiz> --output <file.zip>",
+		Short: "Write a quiz as an IMS QTI 2.1 package",
+		Long: `Write a quiz, a text quiz (.quiz.md) or a structured one (.quiz.yml), as
+an IMS QTI 2.1 content package: a zip holding imsmanifest.xml, an
+assessmentTest and an assessmentItem per question, for importing into
+other assessment systems.
+
+Questions keep their scoring as QTI response processing, worth their
+points, and formula questions become template variables drawn from their
+ranges. What QTI cannot express is approximated or left out, and listed
+as warnings: answers within an edit distance, regular expressions XML
+Schema patterns cannot match, restricted upload types and item-bank
+entries. Images and links keep pointing at Canvas, made absolute with the
+course's base_url when -C has a course.yml.`,
+		Example: `  canvas-sync quiz qti modules/week-1/caches.quiz.md -o caches.zip
+  canvas-sync quiz qti modules/week-1/quiz-1.quiz.yml -o quiz-1.zip`,
+		Args: args(cobra.ExactArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			if out == "" {
+				return usagef("--output is required")
+			}
+			r, err := a.quizRenderer()
+			if err != nil {
+				return err
+			}
+			src, err := os.ReadFile(args[0])
+			if err != nil {
+				return err
+			}
+			if strings.HasSuffix(args[0], ".md") {
+				if src, err = quiztext.Compile(src, r); err != nil {
+					return fmt.Errorf("%s: %w", args[0], err)
+				}
+			}
+			f, err := newquiz.Parse(src)
+			if err != nil {
+				return fmt.Errorf("%s: %w", args[0], err)
+			}
+			var opts qti.Options
+			if cfg, err := course.Load(filepath.Join(a.dir, course.File)); err == nil {
+				opts.BaseURL = cfg.Canvas.BaseURL
+			}
+			pkg, err := qti.Export(f, opts)
+			if err != nil {
+				return fmt.Errorf("%s: %w", args[0], err)
+			}
+			for _, w := range pkg.Warnings {
+				fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s: %s\n", args[0], w)
+			}
+			file, err := os.Create(out)
+			if err != nil {
+				return err
+			}
+			if err := pkg.Zip(file); err != nil {
+				file.Close()
+				return err
+			}
+			return file.Close()
+		},
+	}
+	cmd.Flags().StringVarP(&out, "output", "o", "", "`file` to write the zip to (required)")
+	return cmd
+}
+
 func (a *app) quizExportCmd() *cobra.Command {
 	var out string
 	cmd := &cobra.Command{
 		Use:   "export <quiz.md>",
-		Short: "Print a text quiz as text2qti reads it",
+		Short: "Print a text quiz as text2qti reads it, for QTI 1.2",
 		Long: `Print a text quiz in plain text2qti syntax, turning front matter into
 Quiz title: and Quiz description: lines, for building QTI packages with
 text2qti. Fails, listing them, if the quiz uses canvas-sync's extensions.`,

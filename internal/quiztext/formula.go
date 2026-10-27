@@ -342,3 +342,49 @@ func formatSolution(v float64, scientific bool) string {
 	}
 	return fmt.Sprintf("%.2f*10^%d", mant, exp)
 }
+
+// Node is a parsed formula in a form other packages can translate. Op is
+// "num" (Num), "var" (Name, a variable), "const" (Name, pi or e), "neg",
+// one of + - * / ^ (two Args), or a function name (Args).
+type Node struct {
+	Op   string
+	Num  float64
+	Name string
+	Args []Node
+}
+
+// ParseFormula parses a formula question's formula. Names in vars are
+// variables even where they shadow a constant.
+func ParseFormula(s string, vars []string) (Node, error) {
+	p, err := parseExpr(s)
+	if err != nil {
+		return Node{}, err
+	}
+	return tree(p.expr, vars), nil
+}
+
+func tree(e expr, vars []string) Node {
+	switch e := e.(type) {
+	case num:
+		return Node{Op: "num", Num: float64(e)}
+	case ident:
+		if _, ok := constants[string(e)]; ok && !slices.Contains(vars, string(e)) {
+			return Node{Op: "const", Name: string(e)}
+		}
+		return Node{Op: "var", Name: string(e)}
+	case unary:
+		if e.op == '-' {
+			return Node{Op: "neg", Args: []Node{tree(e.x, vars)}}
+		}
+		return tree(e.x, vars)
+	case binop:
+		return Node{Op: string(e.op), Args: []Node{tree(e.l, vars), tree(e.r, vars)}}
+	case call:
+		n := Node{Op: e.fn}
+		for _, a := range e.args {
+			n.Args = append(n.Args, tree(a, vars))
+		}
+		return n
+	}
+	panic(fmt.Sprintf("unknown formula node %T", e))
+}
