@@ -69,6 +69,25 @@ render:                        # optional; see "Markdown pages"
 
 Unknown keys, unknown content types and invalid values are errors.
 
+## Developer workflow
+
+```sh
+canvas-sync new pages "Week 3 overview"      # or assignments, discussions, quizzes, modules
+$EDITOR pages/week-3-overview.md
+canvas-sync check                            # offline: headers, Markdown, quizzes, modules
+canvas-sync status                           # what differs from Canvas
+canvas-sync push --dry-run                   # what a push would do
+git commit -am "Week 3 overview"             # CI previews on the pull request
+git push                                     # and publishes when it merges
+canvas-sync url pages/week-3-overview.md     # open it in Canvas
+canvas-sync mv pages/old.md pages/new.md     # rename without losing the link
+```
+
+Link `scripts/pre-commit` as `.git/hooks/pre-commit` to run `check` before
+every commit; it needs no token. `scripts/sandbox-test.sh COURSE_URL`
+exercises every command end to end against a sandbox course, deleting what
+it creates.
+
 ## Content types
 
 | Key | Canvas API | Local file |
@@ -309,7 +328,7 @@ canvas-sync push --dry-run             # preview
 canvas-sync push
 canvas-sync push --prune               # also delete what was deleted locally
 canvas-sync dupes                      # find copies left by course imports
-canvas-sync -C ../other-course status  # another course repository
+canvas-sync -C ../other-course push pages/home.md  # paths may be relative to -C
 ```
 
 `status` reports each file as new locally, modified locally, modified in

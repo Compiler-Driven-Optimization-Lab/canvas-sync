@@ -10,7 +10,8 @@ import (
 
 const pathsHelp = `
 With paths, only those files, or the files under those directories, are
-considered. Paths are relative to the current directory.`
+considered. Paths are relative to the current directory, or to the course
+repository when the current directory is outside it.`
 
 func (a *app) statusCmd() *cobra.Command {
 	return &cobra.Command{

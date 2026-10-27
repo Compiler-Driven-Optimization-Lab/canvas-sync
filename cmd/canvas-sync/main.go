@@ -12,6 +12,7 @@ import (
 	"os/exec"
 	"os/signal"
 	"path/filepath"
+	"strings"
 
 	"github.com/spf13/cobra"
 
@@ -173,8 +174,10 @@ func (a *app) warnUncommitted(cmd *cobra.Command) {
 	fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s has uncommitted changes; commit it so that other clones and CI know what is synced\n", syncer.StateFile)
 }
 
-// relPaths makes command-line paths, which are relative to the working
-// directory, relative to the repository root, which is how items are keyed.
+// relPaths makes command-line paths relative to the repository root, which
+// is how items are keyed. A relative path is taken from the working
+// directory when that is inside the repository, and from the repository
+// root otherwise, so "-C course push pages/x.md" works from outside it.
 func (a *app) relPaths(args []string) ([]string, error) {
 	absRoot, err := filepath.Abs(a.dir)
 	if err != nil {
@@ -189,6 +192,9 @@ func (a *app) relPaths(args []string) ([]string, error) {
 		rel, err := filepath.Rel(absRoot, abs)
 		if err != nil {
 			return nil, err
+		}
+		if !filepath.IsAbs(arg) && (rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator))) {
+			rel = filepath.Clean(arg)
 		}
 		out = append(out, filepath.ToSlash(rel))
 	}
