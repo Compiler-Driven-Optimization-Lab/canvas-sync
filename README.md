@@ -682,14 +682,14 @@ sync (the GitHub example checks out with `lfs: true`, and the GitLab
 template installs git-lfs when the repository needs it).
 
 **GitHub.** This repository is a composite action; copy
-`examples/ci/github-workflow.yml` to `.github/workflows/canvas.yml` in the
+`cmd/canvas-sync/ci/github-workflow.yml` to `.github/workflows/canvas.yml` in the
 course repository, point `uses:` at where canvas-sync is hosted, and add a
 `CANVAS_TOKEN` secret. Inputs: `canvas-token`, `directory`, `dry-run`,
 `force` (default true), `prune`, `commit` (default true).
 
 **GitLab.** `templates/canvas-sync.yml` is a reusable CI/CD component
 (also usable as a plain `include: project:`); copy
-`examples/ci/gitlab-ci.yml` to the course repository's `.gitlab-ci.yml`.
+`cmd/canvas-sync/ci/gitlab-ci.yml` to the course repository's `.gitlab-ci.yml`.
 It runs:
 
 | Job | When | Does |

@@ -1,4 +1,5 @@
-# .github/workflows/canvas.yml in a course repository: previews the Canvas
+# .github/workflows/canvas.yml in a course repository, as
+# "canvas-sync init --ci github" writes it: previews the Canvas
 # changes on pull requests and publishes them when main changes.
 name: Canvas
 on:

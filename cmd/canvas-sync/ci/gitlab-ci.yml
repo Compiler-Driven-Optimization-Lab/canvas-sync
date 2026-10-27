@@ -1,6 +1,8 @@
-# .gitlab-ci.yml in a course repository: checks every change, previews
-# what a merge request would change in Canvas, publishes the default
-# branch, and (with a pipeline schedule) reports edits made in Canvas.
+# .gitlab-ci.yml in a course repository, as "canvas-sync init --ci gitlab"
+# writes it: checks every change, previews what a merge request would
+# change in Canvas, publishes the default branch, reports edits made in
+# Canvas (with a pipeline schedule), and offers a manual canvas:pull job
+# that brings staff's Canvas edits back as a merge request.
 #
 # Under Settings > CI/CD > Variables, add masked variables:
 #   CANVAS_TOKEN            a Canvas API token of a teacher in the course

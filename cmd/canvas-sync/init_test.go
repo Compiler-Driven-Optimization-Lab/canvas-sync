@@ -135,3 +135,25 @@ func TestVersionFlag(t *testing.T) {
 		t.Errorf("--version printed %q", out.String())
 	}
 }
+
+func TestInitWritesCI(t *testing.T) {
+	t.Setenv("CANVAS_TOKEN", "")
+	root := t.TempDir()
+	var out bytes.Buffer
+	if err := run(context.Background(), []string{"init", "-C", root, "--ci", "gitlab"}, &out, &out); err != nil {
+		t.Fatalf("%v\n%s", err, out.String())
+	}
+	if ci, _ := os.ReadFile(filepath.Join(root, ".gitlab-ci.yml")); !strings.Contains(string(ci), "component: $CI_SERVER_FQDN/") {
+		t.Errorf(".gitlab-ci.yml =\n%s", ci)
+	}
+	root = t.TempDir()
+	if err := run(context.Background(), []string{"init", "-C", root, "--ci", "github"}, &out, &out); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := os.Stat(filepath.Join(root, ".github", "workflows", "canvas.yml")); err != nil {
+		t.Error(err)
+	}
+	if err := run(context.Background(), []string{"init", "-C", t.TempDir(), "--ci", "jenkins"}, &out, &out); err == nil {
+		t.Error("--ci jenkins was accepted")
+	}
+}

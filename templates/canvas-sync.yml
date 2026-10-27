@@ -1,5 +1,5 @@
 # GitLab CI/CD component for managing a Canvas course from its repository
-# with canvas-sync. See examples/ci/gitlab-ci.yml for a course's
+# with canvas-sync. "canvas-sync init --ci gitlab" writes a course's
 # .gitlab-ci.yml.
 #
 #   canvas:build    builds canvas-sync once for the pipeline

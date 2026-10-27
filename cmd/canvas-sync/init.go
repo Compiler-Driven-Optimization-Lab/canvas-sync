@@ -1,6 +1,7 @@
 package main
 
 import (
+	"embed"
 	"errors"
 	"fmt"
 	"net/url"
@@ -15,8 +16,19 @@ import (
 	"cdol-infra-canvas/internal/syncer"
 )
 
+// ciFiles are the CI configurations init --ci writes, by provider: the
+// file's path in the course repository and its contents.
+var ciFiles = map[string]struct{ path, file string }{
+	"gitlab": {".gitlab-ci.yml", "ci/gitlab-ci.yml"},
+	"github": {".github/workflows/canvas.yml", "ci/github-workflow.yml"},
+}
+
+//go:embed ci
+var ciTemplates embed.FS
+
 func (a *app) initCmd() *cobra.Command {
 	var force bool
+	var ci string
 	cmd := &cobra.Command{
 		Use:   "init [course-url]",
 		Short: "Create a course repository, importing an existing course",
@@ -33,13 +45,20 @@ downloaded; run "canvas-sync pull --files" for them. Without a URL, or
 without access, init writes a template to fill in.
 
 init also writes a .gitattributes, unless there is one, that keeps large
-files such as PDFs, slides and videos in Git LFS. init does not run git
-init.`,
+files such as PDFs, slides and videos in Git LFS. With --ci gitlab or
+--ci github, it writes the CI configuration that checks, previews and
+publishes the course (.gitlab-ci.yml, or .github/workflows/canvas.yml);
+its comments say which variables to set. init does not run git init.`,
 		Example: `  canvas-sync init -C my-course https://canvas.example.edu/courses/123
+  canvas-sync init -C my-course --ci gitlab https://canvas.example.edu/courses/123
   canvas-sync init -C my-course   # template only`,
 		Args: args(cobra.MaximumNArgs(1)),
 		RunE: func(cmd *cobra.Command, args []string) error {
 			out := cmd.OutOrStdout()
+			ciFile, ok := ciFiles[ci]
+			if ci != "" && !ok {
+				return usagef("--ci is gitlab or github, not %q", ci)
+			}
 			cfgFile := filepath.Join(a.dir, course.File)
 			if _, err := os.Stat(cfgFile); err == nil && !force {
 				return fmt.Errorf("%s already exists (use --force to overwrite it)", cfgFile)
@@ -89,6 +108,23 @@ init.`,
 				}
 				fmt.Fprintln(out, "wrote", attrs)
 			}
+			if ci != "" {
+				dest := filepath.Join(a.dir, filepath.FromSlash(ciFile.path))
+				if _, err := os.Stat(dest); err == nil && !force {
+					return fmt.Errorf("%s already exists (use --force to overwrite it)", dest)
+				}
+				data, err := ciTemplates.ReadFile(ciFile.file)
+				if err != nil {
+					return err
+				}
+				if err := os.MkdirAll(filepath.Dir(dest), 0o755); err != nil {
+					return err
+				}
+				if err := os.WriteFile(dest, data, 0o644); err != nil {
+					return err
+				}
+				fmt.Fprintln(out, "wrote", dest)
+			}
 
 			cfg, err := course.Load(cfgFile)
 			if err != nil {
@@ -109,6 +145,7 @@ init.`,
 			return s.Pull(cmd.Context(), nil)
 		},
 	}
-	cmd.Flags().BoolVarP(&force, "force", "f", false, "overwrite an existing course.yml")
+	cmd.Flags().BoolVarP(&force, "force", "f", false, "overwrite an existing course.yml (and CI configuration)")
+	cmd.Flags().StringVar(&ci, "ci", "", "also write the CI configuration for `provider`: gitlab or github")
 	return cmd
 }
