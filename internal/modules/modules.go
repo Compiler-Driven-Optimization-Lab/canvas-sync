@@ -5,7 +5,8 @@
 // the module's directory ("intro.page.md", "../week-1/lab.assignment.md",
 // or "/unfiled/glossary.page.html" from the repository root), which the
 // syncer's index resolves to the Canvas object, so a module can list a page
-// that is created in the same push. Content that is not synced, files and
+// that is created in the same push. Plain files (PDFs, slides) that are
+// synced are listed by path the same way. Content that is not synced and
 // external tools are written with their Canvas type and ID instead.
 //
 // The items' order in the file is their order in Canvas. Push makes
@@ -21,6 +22,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"path"
 	"reflect"
 	"slices"
 	"strconv"
@@ -56,7 +58,7 @@ type Item struct {
 	Type       string      `yaml:"type,omitempty"`    // File, ExternalTool, or content that is not synced
 	ContentID  string      `yaml:"content_id,omitempty"`
 	PageURL    string      `yaml:"page_url,omitempty"`
-	Title      string      `yaml:"title,omitempty"` // for links, files and tools
+	Title      string      `yaml:"title,omitempty"` // for links, files and tools; a file's defaults to its name
 	Indent     int         `yaml:"indent,omitempty"`
 	NewTab     bool        `yaml:"new_tab,omitempty"`
 	Published  *bool       `yaml:"published,omitempty"` // for headers and links; content has its own
@@ -140,13 +142,20 @@ func (k *Kind) List(ctx context.Context, c *canvas.Client, course string) ([]kin
 }
 
 // remote versions a module by its API form, so that the version does not
-// change when a file it refers to is renamed.
+// change when a file it refers to is renamed. A file item's file is left
+// out: replacing a file gives it a new ID, which Canvas moves the item to.
 func remote(m canvas.Object, items []canvas.Object) kind.Remote {
 	name := str(m["name"])
+	versioned := apiItems(items)
+	for i := range versioned {
+		if versioned[i].Type == "File" {
+			versioned[i].ContentID = ""
+		}
+	}
 	v := map[string]any{
 		"name": name, "position": m["position"], "published": m["published"],
 		"unlock_at": m["unlock_at"], "require_sequential_progress": m["require_sequential_progress"],
-		"prerequisite_module_ids": m["prerequisite_module_ids"], "items": apiItems(items),
+		"prerequisite_module_ids": m["prerequisite_module_ids"], "items": versioned,
 	}
 	data, _ := json.Marshal(v)
 	r := kind.Remote{ID: str(m["id"]), Title: name, Slug: kind.Slugify(name), Version: kind.Hash(data)}
@@ -202,8 +211,11 @@ func (k *Kind) local(a apiItem) Item {
 		it.URL, it.Title, it.NewTab, it.Published = a.ExternalURL, a.Title, a.NewTab, a.Published
 		return it
 	}
-	if path, ok := k.find(a); ok {
-		it.Content = path
+	if p, ok := k.find(a); ok {
+		it.Content = p
+		if a.Type == "File" && a.Title != path.Base(p) {
+			it.Title = a.Title
+		}
 		return it
 	}
 	it.Type, it.ContentID, it.PageURL, it.URL, it.NewTab = a.Type, a.ContentID, a.PageURL, a.ExternalURL, a.NewTab
@@ -214,7 +226,7 @@ func (k *Kind) local(a apiItem) Item {
 }
 
 func (k *Kind) find(a apiItem) (string, bool) {
-	if k.index == nil || a.Type == "File" || a.Type == "ExternalTool" {
+	if k.index == nil || a.Type == "ExternalTool" {
 		return "", false
 	}
 	return k.index.Find(func(r kind.Ref) bool {
@@ -250,6 +262,9 @@ func (k *Kind) resolve(it Item) (apiItem, error) {
 			return a, fmt.Errorf("%s cannot be a module item", it.Content)
 		}
 		a.Type = r.ModuleType
+		if r.ModuleType == "File" {
+			a.Title = it.Title // empty keeps Canvas's, the file's name
+		}
 		if r.ModuleType == "Page" {
 			a.PageURL = r.Slug
 		} else {
@@ -378,6 +393,9 @@ func syncItems(ctx context.Context, c *canvas.Client, itemsPath string, local []
 		if match[i] >= 0 {
 			r := remote[match[i]]
 			a.ID = r.ID
+			if a.Title == "" && slices.Contains(titled, a.Type) {
+				a.Title = r.Title
+			}
 			order = append(order, a.ID)
 			if !reflect.DeepEqual(a, r) {
 				if _, err := c.Put(ctx, itemsPath+"/"+url.PathEscape(a.ID), map[string]any{"module_item": update(a)}); err != nil {

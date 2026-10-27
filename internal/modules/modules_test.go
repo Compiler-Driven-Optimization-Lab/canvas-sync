@@ -313,3 +313,49 @@ func TestAppend(t *testing.T) {
 		}
 	}
 }
+
+// A synced file is listed by path, titled by its name unless the module
+// gives another title, and replacing it (a new ID) leaves the version.
+func TestFileItems(t *testing.T) {
+	ctx := context.Background()
+	fake, c, k := setup(t)
+	idx := mapIndex{"files/syllabus.pdf": {Kind: "files", ModuleType: "File", ID: "60"}}
+	k.Link(idx)
+	fake.items["5"] = []map[string]any{
+		{"id": 21, "type": "File", "title": "syllabus.pdf", "content_id": 60, "indent": 0},
+		{"id": 22, "type": "File", "title": "Old notes", "content_id": 61, "indent": 0},
+	}
+	data, err := k.Fetch(ctx, c, "1", "5")
+	if err != nil {
+		t.Fatal(err)
+	}
+	if want := "items:\n  - files/syllabus.pdf\n  - type: File\n    content_id: \"61\"\n    title: Old notes\n"; !strings.HasSuffix(string(data), want) {
+		t.Fatalf("file:\n%s", data)
+	}
+	// Unchanged, push leaves the items alone.
+	if _, err := k.Push(ctx, c, "1", "5", data); err != nil {
+		t.Fatal(err)
+	}
+	if fmt.Sprint(fake.writes) != "[PUT /modules/5]" {
+		t.Errorf("unchanged push wrote %v", fake.writes)
+	}
+	fake.writes = nil
+
+	// Canvas moves the item to a replaced file's new ID.
+	before, _ := k.List(ctx, c, "1")
+	fake.items["5"][0]["content_id"] = 62
+	idx["files/syllabus.pdf"] = kind.Ref{Kind: "files", ModuleType: "File", ID: "62"}
+	after, _ := k.List(ctx, c, "1")
+	if before[0].Version != after[0].Version {
+		t.Error("replacing a file changed the module's version")
+	}
+
+	// A title in the module renames the item.
+	titled := strings.Replace(string(data), "  - files/syllabus.pdf\n", "  - content: files/syllabus.pdf\n    title: Syllabus\n", 1)
+	if _, err := k.Push(ctx, c, "1", "5", []byte(titled)); err != nil {
+		t.Fatal(err)
+	}
+	if fake.items["5"][0]["title"] != "Syllabus" || fmt.Sprint(fake.writes) != "[PUT /modules/5 PUT /modules/5/items/21]" {
+		t.Errorf("writes %v, items %v", fake.writes, fake.items["5"])
+	}
+}
