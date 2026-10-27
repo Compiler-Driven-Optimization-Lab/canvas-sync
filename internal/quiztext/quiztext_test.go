@@ -276,6 +276,13 @@ func TestParseErrors(t *testing.T) {
 		"stray distractor":  "Quiz title: x\n1.  q\n*a) a\nb)  b\nDistractor: c\n",
 		"mixed types":       "Quiz title: x\n1.  q\nMatch: a -> b\n1)  c\n",
 		"points on include": "Quiz title: x\nPoints: 2\nInclude: bank/a.question.md\n",
+		"unknown setting":   "Quiz title: x\n---\nshuffle: true\n---\n1.  q\n____\n",
+		"bad scoring":       "Quiz title: x\n---\nscoring: most\n---\n1.  q\n[*] a\n[ ] b\n",
+		"scoring an essay":  "Quiz title: x\n---\nscoring: partial\n---\n1.  q\n____\n",
+		"points of true":    "Quiz title: x\n---\nanswer_points: {a: 1}\n---\n1.  q\n*a) True\nb)  False\n",
+		"no such choice":    "Quiz title: x\n---\nanswer_points: {c: 1}\n---\n1.  q\n*a) a\nb)  b\n",
+		"settings at end":   "Quiz title: x\n1.  q\n____\n---\nscoring: partial\n---\n",
+		"unclosed settings": "Quiz title: x\n---\nscoring: partial\n1.  q\n____\n",
 	} {
 		if _, err := Parse([]byte(src)); err == nil {
 			t.Errorf("%s: no error", name)
@@ -322,7 +329,7 @@ func TestFormulaEvaluation(t *testing.T) {
 // Converting a compiled quiz back to text and compiling again must give
 // the same items.
 func TestConvertRoundTrip(t *testing.T) {
-	for name, src := range map[string]string{"sample": sample, "arranged": arranged} {
+	for name, src := range map[string]string{"sample": sample, "arranged": arranged, "scored": scored} {
 		t.Run(name, func(t *testing.T) { roundTrip(t, src) })
 	}
 }
@@ -529,5 +536,80 @@ func TestInclude(t *testing.T) {
 	}
 	if !(Kind{}).Includable("amat.question.md") || (Kind{}).Includable("quiz.quiz.md") {
 		t.Error("Includable")
+	}
+}
+
+// scored sets each scoring option.
+const scored = `---
+title: Scored
+---
+---
+answer_points: {b: 1, c: 0.5}
+---
+Points: 2
+1.  Which is closest to the core?
+*a) L1
+b)  L2
+c)  L3
+
+---
+scoring: all-or-nothing
+---
+2.  Which are caches?
+[*] L1D
+[ ] TLB
+[*] L2
+
+---
+answer_points: {a: 1.5}
+---
+Points: 2
+3.  Pick.
+*a) Right
+b)  Wrong
+
+---
+scoring: all-or-nothing
+---
+4.  Match.
+Match: a -> x
+Match: b -> y
+`
+
+func TestBuildSettings(t *testing.T) {
+	f := build(t, scored)
+	choice := entry(f, 0)
+	values := choice["scoring_data"].(map[string]any)["values"].([]any)
+	var points []float64
+	for _, v := range values {
+		points = append(points, v.(map[string]any)["points"].(float64))
+	}
+	if choice["scoring_algorithm"] != "VaryPointsByAnswer" || !reflect.DeepEqual(points, []float64{2, 1, 0.5}) ||
+		choice["properties"].(map[string]any)["vary_points_by_answer"] != true {
+		t.Errorf("choice = %v", choice)
+	}
+	if got := entry(f, 1)["scoring_algorithm"]; got != "AllOrNothing" {
+		t.Errorf("multiple answers scoring = %v", got)
+	}
+	if got := entry(f, 3)["scoring_algorithm"]; got != "DeepEquals" {
+		t.Errorf("matching scoring = %v", got)
+	}
+	if got := entry(build(t, sample), 2)["scoring_algorithm"]; got != "PartialScore" {
+		t.Errorf("default multiple answers scoring = %v", got)
+	}
+
+	// A question file's first --- block is its first question's.
+	root := t.TempDir()
+	if err := os.WriteFile(filepath.Join(root, "q.question.md"), []byte("---\nscoring: all-or-nothing\n---\n1.  q\n[*] a\n[ ] b\n"), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	r, _ := render.New(root, render.Config{}, render.Course{})
+	q, err := Parse([]byte("Quiz title: Q\nInclude: q.question.md\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	f, err = Build(q, r)
+	if err != nil || f.Items[0].Entry["scoring_algorithm"] != "AllOrNothing" {
+		t.Errorf("question file settings: %v, %v", err, f.Items)
 	}
 }

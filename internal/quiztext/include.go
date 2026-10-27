@@ -47,14 +47,14 @@ func ReadQuestions(p string, read func(path string) ([]byte, error)) (*Quiz, err
 	if err != nil {
 		return nil, err
 	}
-	q, err := Parse(data)
+	q, err := parse(data, false)
 	if err != nil {
 		return nil, fmt.Errorf("%s: %w", p, err)
 	}
 	fail := func(format string, args ...any) (*Quiz, error) {
 		return nil, fmt.Errorf("%s: %s", p, fmt.Sprintf(format, args...))
 	}
-	if q.Front != nil || q.Title != "" || q.Description != "" || len(q.Options) > 0 {
+	if q.Title != "" || q.Description != "" || len(q.Options) > 0 {
 		return fail("a question file holds questions only; quiz settings belong in the quizzes that include it")
 	}
 	if len(q.Questions) == 0 {

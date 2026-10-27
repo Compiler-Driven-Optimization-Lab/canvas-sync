@@ -3,15 +3,17 @@
 // question, which other assessment systems can import.
 //
 // Scoring is carried over as response processing, with each item's SCORE
-// worth its points: choices and true/false match the correct response,
-// multiple answers score partially (each correct choice adds, each wrong
-// one takes away, never below zero), numeric answers compare exactly,
+// worth its points: choices and true/false match the correct response (or
+// give each answer its points, when they vary), multiple answers score
+// partially (each correct choice adds, each wrong one takes away, never
+// below zero) unless all or nothing, numeric answers compare exactly,
 // within a margin, within a range or after rounding, fill-in blanks share
 // the points between blanks, matching questions score each pair while
 // categorization and ordering score only a complete answer, and formula
 // questions become template variables drawn at random from their ranges,
-// with the answer computed from them. Essays and file uploads are left for a grader. Feedback
-// becomes modal feedback, and an essay's grader notes a scorer-only rubric.
+// with the answer computed from them. Essays and file uploads are left for
+// a grader. Feedback becomes modal feedback, and an essay's grader notes a
+// scorer-only rubric.
 //
 // Some Canvas features have no QTI form and are approximated, with a
 // warning: answers within an edit distance match exactly (ignoring case),
@@ -223,9 +225,20 @@ func question(id string, it newquiz.Item, c *converter) (*node, error) {
 		}
 		if slug == "choice" {
 			correct := ids.get("choice", str(value))
-			q.responses = append(q.responses, el("responseDeclaration", "identifier", "RESPONSE", "cardinality", "single", "baseType", "identifier").add(
-				el("correctResponse").add(el("value").add(text(correct)))))
-			q.processing = append(q.processing, ifThen(el("match").add(variable("RESPONSE"), correctOf("RESPONSE")), setScore(points)))
+			resp := el("responseDeclaration", "identifier", "RESPONSE", "cardinality", "single", "baseType", "identifier").add(
+				el("correctResponse").add(el("value").add(text(correct))))
+			if values := list(scoring["values"]); str(e["scoring_algorithm"]) == "VaryPointsByAnswer" && len(values) > 0 {
+				// Each answer is worth its own points.
+				mapping := el("mapping", "defaultValue", "0")
+				for _, v := range values {
+					mapping.add(el("mapEntry", "mapKey", ids.get("choice", str(field(v, "value"))), "mappedValue", num(num64(field(v, "points")))))
+				}
+				resp.add(mapping)
+				q.processing = append(q.processing, el("setOutcomeValue", "identifier", "SCORE").add(el("mapResponse", "identifier", "RESPONSE")))
+			} else {
+				q.processing = append(q.processing, ifThen(el("match").add(variable("RESPONSE"), correctOf("RESPONSE")), setScore(points)))
+			}
+			q.responses = append(q.responses, resp)
 		} else {
 			interaction.attrs[len(interaction.attrs)-1] = "0"
 			var correct []string

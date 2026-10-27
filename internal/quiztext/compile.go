@@ -210,14 +210,31 @@ func buildItem(index int, q *Question, opts map[string]bool, r kind.Renderer) (n
 		entry["interaction_data"] = map[string]any{"choices": choices}
 		entry["answer_feedback"] = feedback
 		entry["properties"] = map[string]any{"shuffle_rules": map[string]any{"choices": shuffle}}
+		set := q.Settings
+		if set == nil {
+			set = &Settings{}
+		}
 		if q.Type == Choice {
-			entry["properties"].(map[string]any)["vary_points_by_answer"] = false
+			entry["properties"].(map[string]any)["vary_points_by_answer"] = len(set.AnswerPoints) > 0
 			entry["interaction_type_slug"] = "choice"
 			entry["scoring_algorithm"] = "Equivalence"
 			entry["scoring_data"] = map[string]any{"value": correct[0]}
+			if len(set.AnswerPoints) > 0 {
+				var values []any
+				for i, c := range choices {
+					id := c.(map[string]any)["id"].(string)
+					pts, ok := set.AnswerPoints[string(rune('a'+i))]
+					if !ok && id == correct[0] {
+						pts = q.Points
+					}
+					values = append(values, map[string]any{"value": id, "points": pts})
+				}
+				entry["scoring_algorithm"] = "VaryPointsByAnswer"
+				entry["scoring_data"].(map[string]any)["values"] = values
+			}
 		} else {
 			entry["interaction_type_slug"] = "multi-answer"
-			entry["scoring_algorithm"] = "PartialScore"
+			entry["scoring_algorithm"] = map[bool]string{false: "PartialScore", true: "AllOrNothing"}[set.Scoring == "all-or-nothing"]
 			entry["scoring_data"] = map[string]any{"value": toAnySlice(correct)}
 		}
 	case Short:
@@ -301,6 +318,9 @@ func buildItem(index int, q *Question, opts map[string]bool, r kind.Renderer) (n
 		entry["interaction_data"] = map[string]any{"answers": toAnySlice(answers), "questions": questions}
 		entry["properties"] = map[string]any{"shuffle_rules": map[string]any{"questions": map[string]any{"shuffled": opts["shuffle answers"]}}}
 		entry["scoring_algorithm"] = "PartialDeep"
+		if q.Settings != nil && q.Settings.Scoring == "all-or-nothing" {
+			entry["scoring_algorithm"] = "DeepEquals"
+		}
 		entry["scoring_data"] = map[string]any{"value": value, "edit_data": map[string]any{"matches": matches, "distractors": toAnySlice(q.Distractors)}}
 	case Category:
 		categories, items := map[string]any{}, map[string]any{}

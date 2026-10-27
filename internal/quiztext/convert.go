@@ -118,11 +118,30 @@ func convertItem(it newquiz.Item, n int) (string, bool) {
 	answerFeedback, _ := e["answer_feedback"].(map[string]any)
 	data, _ := e["interaction_data"].(map[string]any)
 	scoring, _ := e["scoring_data"].(map[string]any)
-	question := func(text string) { writeBlock(&b, strconv.Itoa(n)+".", text) }
+	var set Settings // written before the question when not empty
+	question := func(text string) {
+		if set.Scoring != "" || len(set.AnswerPoints) > 0 {
+			writeSettings(&b, set)
+		}
+		writeBlock(&b, strconv.Itoa(n)+".", text)
+	}
 
 	switch slug {
 	case "choice", "multi-answer":
 		choices, _ := data["choices"].([]any)
+		switch e["scoring_algorithm"] {
+		case "Equivalence", "PartialScore":
+		case "AllOrNothing":
+			set.Scoring = "all-or-nothing"
+		case "VaryPointsByAnswer":
+			points, ok := answerPoints(choices, scoring, it.PointsPossible)
+			if !ok {
+				return "", false
+			}
+			set.AnswerPoints = points
+		default:
+			return "", false
+		}
 		correct := map[string]bool{}
 		switch v := scoring["value"].(type) {
 		case string:
@@ -216,7 +235,14 @@ func convertItem(it newquiz.Item, n int) (string, bool) {
 		question(text)
 		writeFeedback(&b, "...", feedback["neutral"])
 	case "matching":
-		lines, ok := matchingLines(data, scoring, e["scoring_algorithm"])
+		lines, ok := matchingLines(data, scoring)
+		switch e["scoring_algorithm"] {
+		case "PartialDeep":
+		case "DeepEquals":
+			set.Scoring = "all-or-nothing"
+		default:
+			ok = false
+		}
 		if !ok {
 			return "", false
 		}
@@ -450,17 +476,64 @@ func unquoteMeta(s string) string {
 	return b.String()
 }
 
+// writeSettings writes a question's --- block.
+func writeSettings(b *strings.Builder, set Settings) {
+	var buf bytes.Buffer
+	enc := yaml.NewEncoder(&buf)
+	enc.SetIndent(2)
+	_ = enc.Encode(set)
+	b.WriteString("---\n" + buf.String() + "---\n")
+}
+
+// answerPoints gives the points of a multiple choice question's answers
+// by letter, leaving out those Build gives by default: the question's
+// points for the correct answer and none for the others.
+func answerPoints(choices []any, scoring map[string]any, points float64) (map[string]float64, bool) {
+	values, _ := scoring["values"].([]any)
+	byID := map[string]float64{}
+	for _, v := range values {
+		vm, _ := v.(map[string]any)
+		pts, ok := toFloat(vm["points"])
+		if !ok {
+			return nil, false
+		}
+		byID[fmt.Sprint(vm["value"])] = pts
+	}
+	out := map[string]float64{}
+	correct := ""
+	for i, c := range choices {
+		cm, _ := c.(map[string]any)
+		id := fmt.Sprint(cm["id"])
+		letter := string(rune('a' + i))
+		if id == scoring["value"] {
+			correct = letter
+			if byID[id] != points {
+				out[letter] = byID[id]
+			}
+		} else if byID[id] != 0 {
+			out[letter] = byID[id]
+		}
+	}
+	if correct == "" || len(choices) > 26 {
+		return nil, false
+	}
+	if len(out) == 0 {
+		out[correct] = points // so that the block says the points vary
+	}
+	return out, true
+}
+
 // oneLine reports whether s fits on a line of plain text.
 func oneLine(s string) bool {
 	return strings.TrimSpace(s) == s && s != "" && !strings.Contains(s, "\n")
 }
 
 // matchingLines writes a matching question's Match: and Distractor: lines.
-func matchingLines(data, scoring map[string]any, algorithm any) (string, bool) {
+func matchingLines(data, scoring map[string]any) (string, bool) {
 	value, _ := scoring["value"].(map[string]any)
 	prompts, _ := data["questions"].([]any)
 	answers, _ := data["answers"].([]any)
-	if algorithm != "PartialDeep" || len(prompts) == 0 {
+	if len(prompts) == 0 {
 		return "", false
 	}
 	var b strings.Builder

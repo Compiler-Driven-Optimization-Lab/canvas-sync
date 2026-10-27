@@ -220,6 +220,7 @@ canvas-sync adds, as extensions text2qti does not read:
 | Matching | `Match: L1 -> 1 ns` per pair, `Distractor: 1 s` for a wrong answer |
 | Categorization | `Category: Hardware` with its items on indented lines below, `Distractor: Coffee` for an item in no category |
 | Ordering | `1)`, `2)`, ... with the choices in their correct order; `Top label:` and `Bottom label:` |
+| Question settings | a `---` block of YAML before a question: `scoring:`, `answer_points:` (see below) |
 | Question files | `Include: bank/caches/amat.question.md` (see below) |
 | Existing items | `Id: 1502689` before a question or text region |
 | Verbatim items | a ` ```item ` block holding a New Quizzes item as YAML |
@@ -249,8 +250,39 @@ Bottom label: Slowest
 Matching prompts and answers and categorization text are plain text, as in
 Canvas; ordering choices are Markdown. Matching scores each pair
 (partial credit); categorization and ordering score only a complete
-answer. Hot spot questions have no text form; keep them in ` ```item `
-blocks.
+answer, the only way Canvas scores them. Hot spot questions have no text
+form; keep them in ` ```item ` blocks.
+
+A `---` block of YAML just before a question (with its `Title:` and
+`Points:` lines) sets the question's scoring options, which are Canvas's:
+
+```text
+---
+answer_points: {b: 1, c: 0.5}
+---
+Points: 2
+1.  Which level is closest to the core?
+*a) L1
+b)  L2
+c)  L3
+
+---
+scoring: all-or-nothing
+---
+2.  Which are caches?
+[*] L1D
+[ ] TLB
+[*] L2
+```
+
+| Setting | Questions | Values |
+|---|---|---|
+| `scoring` | multiple answers, matching | `partial` (the default) or `all-or-nothing` |
+| `answer_points` | multiple choice | points by choice letter (`a` for the first choice, and so on); the correct choice is worth the question's points unless listed, the others nothing |
+
+A quiz's front matter is the `---` block on its first line, so a block for
+the first question follows the front matter. A question file has no front
+matter, so there a block on the first line belongs to the first question.
 
 Text regions (`Text title:`, `Text:`) are New Quizzes stimuli. The API can
 neither create nor change stimuli or item banks, so a stimulus needs the

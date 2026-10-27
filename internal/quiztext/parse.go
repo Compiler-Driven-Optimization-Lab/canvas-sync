@@ -19,6 +19,8 @@
 //   - matching (Match: prompt -> answer), categorization (Category: with
 //     its items indented below) and ordering (1), 2), ... in order)
 //     questions, with Distractor: lines for wrong answers or items
+//   - a --- block of YAML before a question, setting its scoring options
+//     (see Settings)
 //   - Include: lines naming question files (name.question.md) by their path
 //     from the repository root, whose questions take the line's place
 //   - ```item blocks holding a New Quizzes item verbatim, for questions the
@@ -28,6 +30,7 @@ package quiztext
 import (
 	"errors"
 	"fmt"
+	"io"
 	"math"
 	"regexp"
 	"strconv"
@@ -92,6 +95,7 @@ type Question struct {
 	Distractors []string  // Matching answers or Category items that are wrong
 	Order       []string  // Ordering: the choices in order, Markdown
 	Labels      [2]string // Ordering: the top and bottom labels
+	Settings    *Settings // from a --- block; nil without
 	Path        string    // Include: the question file, from the repository root
 	File        string    // the question file this came from; empty for the quiz's own
 
@@ -235,16 +239,22 @@ var quizOptions = []string{"shuffle answers", "show correct answers", "one quest
 
 // Parse reads a text quiz.
 func Parse(src []byte) (*Quiz, error) {
+	return parse(src, true)
+}
+
+// parse reads a text quiz, or with front false a question file, where a
+// --- block on the first line is the first question's settings.
+func parse(src []byte, front bool) (*Quiz, error) {
 	text := strings.ReplaceAll(strings.TrimPrefix(string(src), "\uFEFF"), "\r\n", "\n")
 	q := &Quiz{Options: map[string]bool{}}
 	p := &parser{quiz: q}
 
 	lines := strings.Split(text, "\n")
 	first := 0
-	if len(lines) > 0 && strings.TrimRight(lines[0], " \t") == "---" {
+	if front && len(lines) > 0 && isFence(lines[0]) {
 		end := -1
 		for i := 1; i < len(lines); i++ {
-			if strings.TrimRight(lines[i], " \t") == "---" {
+			if isFence(lines[i]) {
 				end = i
 				break
 			}
@@ -280,7 +290,47 @@ type parser struct {
 	title    string  // Title: for the next question
 	points   string  // Points: for the next question
 	id       string  // Id: for the next question or text region
+	settings *Settings
 	attrLine int
+}
+
+// Settings are a question's options, set in a --- block of YAML before it.
+type Settings struct {
+	// Scoring is "partial" (the default) or "all-or-nothing", for multiple
+	// answers and matching questions.
+	Scoring string `yaml:"scoring,omitempty"`
+	// AnswerPoints gives multiple choice answers, by letter, the points
+	// they are worth: the correct one the question's points unless given,
+	// the others none.
+	AnswerPoints map[string]float64 `yaml:"answer_points,omitempty"`
+}
+
+func isFence(line string) bool {
+	return strings.TrimRight(line, " \t") == "---"
+}
+
+// settingsBlock reads a --- block of question settings starting at line i.
+func (p *parser) settingsBlock(lines []string, i int) (int, error) {
+	num := i + 1
+	j := i + 1
+	for j < len(lines) && !isFence(lines[j]) {
+		j++
+	}
+	if j == len(lines) {
+		return 0, &lineError{num, errors.New("unterminated --- block")}
+	}
+	if p.settings != nil {
+		return 0, &lineError{num, errors.New("a question has one --- block")}
+	}
+	var set Settings
+	dec := yaml.NewDecoder(strings.NewReader(strings.Join(lines[i+1:j], "\n")))
+	dec.KnownFields(true)
+	if err := dec.Decode(&set); err != nil && !errors.Is(err, io.EOF) {
+		return 0, &lineError{num, fmt.Errorf("question settings (scoring, answer_points): %w", err)}
+	}
+	p.settings, p.attrLine = &set, num
+	p.quiz.Extensions = append(p.quiz.Extensions, Extension{num, "--- block of question settings"})
+	return j + 1, nil
 }
 
 type lineError struct {
@@ -307,6 +357,13 @@ func (p *parser) run(lines []string, first int) error {
 				return &lineError{num, errors.New("COMMENT without END_COMMENT")}
 			}
 			i = j + 1
+			continue
+		case isFence(line):
+			next, err := p.settingsBlock(lines, i)
+			if err != nil {
+				return err
+			}
+			i = next
 			continue
 		case strings.HasPrefix(line, "```"):
 			next, err := p.fence(lines, i)
@@ -362,8 +419,8 @@ func (p *parser) run(lines []string, first int) error {
 	if err := p.finish(len(lines)); err != nil {
 		return err
 	}
-	if p.title != "" || p.points != "" || p.id != "" {
-		return &lineError{p.attrLine, errors.New("Title:, Points: and Id: must come before a question")}
+	if p.title != "" || p.points != "" || p.id != "" || p.settings != nil {
+		return &lineError{p.attrLine, errors.New("Title:, Points:, Id: and --- blocks must come before a question")}
 	}
 	return nil
 }
@@ -581,8 +638,8 @@ func (p *parser) apply(name, text string, line int) error {
 		}
 		q.Labels[map[string]int{"top_label": 0, "bottom_label": 1}[name]] = text
 	case "include":
-		if p.title != "" || p.points != "" || p.id != "" {
-			return errors.New("Title:, Points: and Id: belong in the question file, not before Include:")
+		if p.title != "" || p.points != "" || p.id != "" || p.settings != nil {
+			return errors.New("Title:, Points:, Id: and --- blocks belong in the question file, not before Include:")
 		}
 		if err := p.start(line, ""); err != nil {
 			return err
@@ -606,7 +663,7 @@ func (p *parser) start(line int, text string) error {
 	if err := p.finish(line); err != nil {
 		return err
 	}
-	q := &Question{Line: line, ID: p.id, Title: p.title, Points: 1, Text: text}
+	q := &Question{Line: line, ID: p.id, Title: p.title, Points: 1, Text: text, Settings: p.settings}
 	if p.points != "" {
 		pts, err := strconv.ParseFloat(p.points, 64)
 		if err != nil || pts <= 0 {
@@ -617,7 +674,7 @@ func (p *parser) start(line int, text string) error {
 		}
 		q.Points = pts
 	}
-	p.title, p.points, p.id, p.last = "", "", "", nil
+	p.title, p.points, p.id, p.last, p.settings = "", "", "", nil, nil
 	p.q = q
 	p.quiz.Questions = append(p.quiz.Questions, q)
 	return nil
@@ -642,6 +699,9 @@ func (p *parser) finish(line int) error {
 	}
 	if len(q.Distractors) > 0 && q.Type != Matching && q.Type != Category {
 		return fail("Distractor: lines belong in matching and categorization questions")
+	}
+	if err := q.checkSettings(); err != nil {
+		return &lineError{q.Line, err}
 	}
 	correct := 0
 	for _, c := range q.Choices {
@@ -902,4 +962,44 @@ func parseAnswers(text string, f *FormulaAnswer) error {
 		f.MarginType = kind
 	}
 	return nil
+}
+
+// checkSettings checks that a question's settings suit its type.
+func (q *Question) checkSettings() error {
+	set := q.Settings
+	if set == nil {
+		return nil
+	}
+	switch set.Scoring {
+	case "":
+	case "partial", "all-or-nothing":
+		if q.Type != Multi && q.Type != Matching {
+			return errors.New("scoring applies to multiple answers and matching questions")
+		}
+	default:
+		return fmt.Errorf("scoring is partial or all-or-nothing, not %q", set.Scoring)
+	}
+	if len(set.AnswerPoints) == 0 {
+		return nil
+	}
+	if q.Type != Choice || isTrueFalse(q.Choices) {
+		return errors.New("answer_points applies to multiple choice questions")
+	}
+	for letter, pts := range set.AnswerPoints {
+		if i := choiceIndex(letter); i < 0 || i >= len(q.Choices) {
+			return fmt.Errorf("answer_points: %q is not one of the question's choices, a) to %c)", letter, 'a'+len(q.Choices)-1)
+		}
+		if pts < 0 {
+			return fmt.Errorf("answer_points: %s is worth %v; points cannot be negative", letter, pts)
+		}
+	}
+	return nil
+}
+
+// choiceIndex is the position of a choice's letter, or -1.
+func choiceIndex(letter string) int {
+	if len(letter) != 1 || letter[0] < 'a' || letter[0] > 'z' {
+		return -1
+	}
+	return int(letter[0] - 'a')
 }

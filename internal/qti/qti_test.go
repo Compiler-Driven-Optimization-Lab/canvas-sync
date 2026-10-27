@@ -181,6 +181,16 @@ func TestExportEveryType(t *testing.T) {
 	}
 }
 
+func TestExportVaryPoints(t *testing.T) {
+	p := export(t, "Quiz title: Q\n---\nanswer_points: {b: 1}\n---\nPoints: 2\n1.  Pick.\n*a) right\nb)  close\nc)  wrong\n")
+	item := string(p.Files["items/item-1.xml"])
+	for _, want := range []string{`<mapping defaultValue="0">`, `mappedValue="2"/>`, `mappedValue="1"/>`, `mappedValue="0"/>`, `<mapResponse identifier="RESPONSE"/>`} {
+		if !strings.Contains(item, want) {
+			t.Errorf("item lacks %s:\n%s", want, item)
+		}
+	}
+}
+
 func TestExportSkipsBankEntries(t *testing.T) {
 	f := newquiz.File{Title: "Q", Items: []newquiz.Item{
 		{EntryType: "BankEntry", Entry: map[string]any{}},
