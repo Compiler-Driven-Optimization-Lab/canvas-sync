@@ -1,7 +1,7 @@
 # canvas-sync
 
-Keeps a Canvas course's pages, assignments, discussions, quizzes and modules
-in sync with files in a git repository. Each course lives in its own repository with
+Keeps a Canvas course's pages, assignments, discussions, quizzes, modules
+and files in sync with files in a git repository. Each course lives in its own repository with
 a `course.yml` at its root; this repository holds only the tool and an
 example course in `examples/cdol-infra/`.
 
@@ -18,10 +18,12 @@ modules/week-1/overview.page.md           a page (.page.md, or .page.html)
 modules/week-1/lab-1.assignment.md        an assignment
 modules/week-1/check-in.discussion.md     a discussion topic, graded or not
 modules/week-1/caches.quiz.md             a New Quiz (.quiz.md text, or .quiz.yml)
+modules/week-1/slides.pdf                 a file, uploaded to Canvas (any other name)
 unfiled/syllabus.page.md                  content in no module
 bank/caches/amat.question.md              a question file, which text quizzes include
 layouts/                                  templates for Markdown files (optional)
 .canvas-state.json                        written by canvas-sync; commit it
+.gitattributes                            keeps large files in Git LFS (written by init)
 ```
 
 The name, not the directory, decides: content can be anywhere, and moving
@@ -112,9 +114,11 @@ against a sandbox course, deleting what it creates.
 | `discussions` | `/api/v1/.../discussion_topics` (not announcements) | `name.discussion.html` or `.md` |
 | `quizzes` | New Quizzes, `/api/quiz/v1/.../quizzes` and their items | `name.quiz.yml`, or `.quiz.md` text quizzes |
 | `modules` | `/api/v1/.../modules` and their items | `module.yml` |
+| `files` | `/api/v1/.../files` and folders | any other file under `modules/` or `unfiled/` |
 
-Kinds are synced in this order, modules last, so that a module can list
-content created in the same push. Classic quizzes are not synced; a module
+Kinds are synced in this order, files first and modules last, so that
+content can link to files and a module can list content created in the
+same push. Classic quizzes are not synced; a module
 lists one by its Canvas ID (`type: Quiz`, `content_id`).
 
 ### HTML files
@@ -453,9 +457,11 @@ items:
   - url: https://example.com/slides
     title: Slides
     new_tab: true
-  - type: File                    # files and tools are not synced, so they
+  - content: slides.pdf            # a synced file, titled by its name
+    title: Lecture slides         # unless given a title
+  - type: ExternalTool            # tools, and files that are not synced,
     content_id: "9082184"         # are referred to by their Canvas IDs
-    title: midterm-solutions.pdf
+    title: Gradescope
 ```
 
 `push` makes the module's items match the file. It matches each item to an
@@ -470,6 +476,48 @@ is pulled as `type` with `content_id` or `page_url`.
 
 Setting a module's `published` publishes or unpublishes all of its items in
 Canvas, so push sends it only when it changes, and warns.
+
+### Files
+
+Any file under `modules/` or `unfiled/` whose name gives no content type
+(`syllabus.pdf`, `img/diagram.png`, `slides.pptx`) is uploaded to Canvas.
+Its folder in Canvas follows its path: `modules/week-1/syllabus.pdf` goes
+in the folder `modules/week-1`, and `unfiled/` stands for the top of the
+course's files, so `unfiled/logo.png` is at the top. Hidden files
+(`.DS_Store`) and `.md`, `.html` and `.yml` files without a content type
+are not uploaded; files elsewhere in the repository (`README.pdf`,
+`bank/`) are not either.
+
+Files are pushed, not pulled: the repository is their source. `status`
+and `pull` leave out files that are only in Canvas, and `pull` does not
+overwrite a file changed in Canvas, unless given `--files`; `pull --files`
+downloads them, a file in a Canvas folder under `modules/` to the same
+path and any other into `unfiled/` under its folder's path.
+
+A module lists a file by its path like any other item, and Markdown links
+to one by its path, relative to the Markdown file or from the repository
+root with a leading `/`:
+
+```markdown
+Read [the syllabus](syllabus.pdf), and see the diagram:
+
+![Cache hierarchy](img/diagram.png)
+```
+
+Push uploads files first, then renders the content that links to them
+with their Canvas URLs (an image's preview URL). Changing a file uploads
+it over the old one; Canvas gives it a new ID and moves module items and
+links to it, and push updates the pages that link to it. Moving a file
+locally (with `canvas-sync mv`, which keeps its sync state) moves it in
+Canvas. A relative link that names no file is an error, which `check`
+reports, as it reports files in a module's directory that neither the
+module nor any page refers to. Links in `.html` files are left as written.
+
+Large files belong in Git LFS rather than in the repository's history.
+`init` writes a `.gitattributes` that keeps documents, slides, video,
+audio and archives in LFS (small images stay in git); run
+`git lfs install` once per machine. canvas-sync refuses to upload a file
+that is still an LFS pointer, and the CI templates fetch LFS files first.
 
 ### Assignment groups
 
@@ -513,9 +561,10 @@ Rendering happens on every `status` and `push`:
 2. Each element gets the inline style from `render.styles` for its tag.
    Canvas strips `<style>` blocks, so inline styles are the only way to
    style content. A `style` written in raw HTML is appended and wins.
-3. `page:slug` links become course page URLs, and `file:alias` links and
-   images become the URLs in `render.files`, which keeps Canvas's opaque
-   file IDs in one place.
+3. Links to files in the repository (`syllabus.pdf`, `/unfiled/logo.png`)
+   become their Canvas URLs (see [Files](#files)), `page:slug` links
+   course page URLs, and `file:alias` links and images the URLs in
+   `render.files`, for files in Canvas that the repository does not hold.
 4. With `layout: home`, the result is placed in `layouts/home.html`, a Go
    [text/template](https://pkg.go.dev/text/template) that receives `.Title`,
    `.Content`, `.Vars`, `.Meta` (every header key) and `.Course.URL`, and
@@ -562,7 +611,7 @@ Canvas rewrites the HTML it receives, so a pushed page never comes back
 byte for byte. Changes are tracked through `.canvas-state.json` instead: a
 hash of each file as last synced, and a version of the Canvas object, which
 is its `updated_at` where Canvas reports one and otherwise a hash of its
-synced content. Neither `push` nor `pull` overwrites an edit made on the
+synced content (for files, of their contents' time, size and place). Neither `push` nor `pull` overwrites an edit made on the
 other side unless you pass `--force`. `--force` also lets `push` adopt an
 existing Canvas object with the same title instead of creating a duplicate.
 
@@ -625,7 +674,10 @@ In CI the course repository is the source of truth: pull requests preview
 what would change, and the default branch publishes, then commits
 `.canvas-state.json` (and `.quiz.yml` files push rewrote with new IDs)
 back with `[skip ci]`, so the next run knows what is synced. Both
-templates run `scripts/ci-sync.sh` and allow one sync at a time.
+templates run `scripts/ci-sync.sh` and allow one sync at a time. A
+course repository that keeps files in Git LFS has them fetched before the
+sync (the GitHub example checks out with `lfs: true`, and the GitLab
+template installs git-lfs when the repository needs it).
 
 **GitHub.** This repository is a composite action; copy
 `examples/ci/github-workflow.yml` to `.github/workflows/canvas.yml` in the
