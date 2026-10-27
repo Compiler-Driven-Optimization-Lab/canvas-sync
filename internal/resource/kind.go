@@ -88,8 +88,10 @@ var Page = Kind{
 	},
 }
 
-// Assignment excludes quizzes and graded discussions, which have their own
-// kinds; editing their assignment description would edit the wrong object.
+// Assignment excludes quizzes and graded discussions, whose assignments
+// belong to them; editing their description would edit the wrong object.
+// New Quizzes and discussions have their own kinds, and classic quizzes
+// are not synced.
 var Assignment = Kind{
 	Key:          "assignments",
 	Name:         "assignment",
@@ -176,31 +178,6 @@ func attachAssignments(ctx context.Context, c *canvas.Client, course string, top
 		}
 	}
 	return nil
-}
-
-// ClassicQuiz syncs the settings and description of classic quizzes, not
-// their questions.
-var ClassicQuiz = Kind{
-	Key:        "classic_quizzes",
-	Name:       "classic quiz",
-	Collection: "quizzes",
-	Suffix:     "classic-quiz",
-	ModuleType: "Quiz",
-	Wrapper:    "quiz",
-	IDField:    "id",
-	BodyField:  "description",
-	Fields: []Field{
-		{"title", "title", String},
-		{"published", "published", Bool},
-		{"quiz_type", "quiz_type", String},
-		{"time_limit", "time_limit", Number},
-		{"allowed_attempts", "allowed_attempts", Number},
-		{"shuffle_answers", "shuffle_answers", Bool},
-		{"group", "assignment_group_id", Group},
-		{"due_at", "due_at", String},
-		{"unlock_at", "unlock_at", String},
-		{"lock_at", "lock_at", String},
-	},
 }
 
 func (k Kind) Spec() kind.Spec {

@@ -87,7 +87,6 @@ content, in files named by kind:
   modules/week-1/lab-1.assignment.md       assignments
   modules/week-1/check-in.discussion.md    discussions
   modules/week-1/caches.quiz.md            New Quizzes: .quiz.md or .quiz.yml
-  modules/week-1/survey.classic-quiz.html  classic quizzes (settings only)
   unfiled/syllabus.page.md                 content in no module
 
 Content files may be anywhere, though; the name, not the directory, says
@@ -205,7 +204,7 @@ func (a *app) warnUncommitted(cmd *cobra.Command) {
 // relPaths makes command-line paths relative to the repository root, which
 // is how items are keyed. A relative path is taken from the working
 // directory when that is inside the repository, and from the repository
-// root otherwise, so "-C course push pages/x.md" works from outside it.
+// root otherwise, so "-C course push unfiled/x.page.md" works from outside it.
 func (a *app) relPaths(args []string) ([]string, error) {
 	absRoot, err := filepath.Abs(a.dir)
 	if err != nil {

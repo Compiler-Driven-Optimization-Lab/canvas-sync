@@ -14,8 +14,6 @@ content:
   discussions: {}
   quizzes:
     mode: pull            # managed in the New Quizzes editor for now
-  classic_quizzes:
-    mode: pull
   modules: {}
 
 # Course-wide values for layouts and Markdown front matter, e.g.

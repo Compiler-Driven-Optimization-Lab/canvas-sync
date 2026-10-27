@@ -18,7 +18,6 @@ modules/week-1/overview.page.md           a page (.page.md, or .page.html)
 modules/week-1/lab-1.assignment.md        an assignment
 modules/week-1/check-in.discussion.md     a discussion topic, graded or not
 modules/week-1/caches.quiz.md             a New Quiz (.quiz.md text, or .quiz.yml)
-modules/week-1/survey.classic-quiz.html   a classic quiz's settings and description
 unfiled/syllabus.page.md                  content in no module
 layouts/                                  templates for Markdown files (optional)
 .canvas-state.json                        written by canvas-sync; commit it
@@ -111,11 +110,11 @@ against a sandbox course, deleting what it creates.
 | `assignments` | `/api/v1/.../assignments`, excluding quizzes and graded discussions | `name.assignment.html` or `.md` |
 | `discussions` | `/api/v1/.../discussion_topics` (not announcements) | `name.discussion.html` or `.md` |
 | `quizzes` | New Quizzes, `/api/quiz/v1/.../quizzes` and their items | `name.quiz.yml`, or `.quiz.md` text quizzes |
-| `classic_quizzes` | `/api/v1/.../quizzes`; settings and description, not questions | `name.classic-quiz.html` or `.md` |
 | `modules` | `/api/v1/.../modules` and their items | `module.yml` |
 
 Kinds are synced in this order, modules last, so that a module can list
-content created in the same push.
+content created in the same push. Classic quizzes are not synced; a module
+lists one by its Canvas ID (`type: Quiz`, `content_id`).
 
 ### HTML files
 
@@ -147,7 +146,6 @@ with what Canvas reports, and any it did not keep are printed as warnings.
 | pages | `title`, `published`, `front_page`, `editing_roles` |
 | assignments | `title`, `published`, `points_possible`, `grading_type`, `group`, `submission_types`, `due_at`, `unlock_at`, `lock_at` |
 | discussions | `title`, `published`, `discussion_type`, `pinned`, `require_initial_post`, `allow_rating`, `delayed_post_at`, `lock_at`, `points_possible`, `group`, `due_at` |
-| classic_quizzes | `title`, `published`, `quiz_type`, `time_limit`, `allowed_attempts`, `shuffle_answers`, `group`, `due_at`, `unlock_at`, `lock_at` |
 
 `group` is an assignment group's name; see "Assignment groups".
 
@@ -293,7 +291,7 @@ Canvas, so push sends it only when it changes, and warns.
 `grading:` in `course.yml` lists the gradebook's assignment groups in
 order, with optional `weight` (percent), `drop_lowest` and `drop_highest`,
 and `weighted` sets whether the final grade weights them. Assignments,
-graded discussions, classic quizzes and New Quizzes join a group by name:
+graded discussions and New Quizzes join a group by name:
 `group: Labs`. `status` shows groups that differ from Canvas; `push`
 creates and updates them before pushing content, and with `--prune` deletes
 groups that are not listed, unless they still hold assignments (Canvas

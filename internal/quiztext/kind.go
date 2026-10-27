@@ -8,7 +8,7 @@ import (
 	"cdol-infra-canvas/internal/newquiz"
 )
 
-// Kind is newquiz's kind with text quizzes (quizzes/*.md) as sources.
+// Kind is newquiz's kind with text quizzes (name.quiz.md) as sources.
 type Kind struct {
 	*newquiz.Kind
 }

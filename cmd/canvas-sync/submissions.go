@@ -27,8 +27,9 @@ entries and links, and a submissions.csv index with each student's
 attempt, submission time, lateness and score.
 
 An assignment is a synced file (an assignment, a graded discussion or a
-quiz) or a Canvas assignment ID. Files already downloaded are skipped, so
-running it again fetches only new submissions.
+New Quiz) or a Canvas assignment ID, such as a classic quiz's. Files
+already downloaded are skipped, so running it again fetches only new
+submissions.
 
 Submissions are students' data: keep them out of the course repository,
 or make sure git ignores the directory.`,
@@ -106,12 +107,8 @@ func (a *app) assignmentID(cmd *cobra.Command, c *canvas.Client, course, ref str
 	switch e.Kind {
 	case "assignments", "quizzes":
 		return e.ID, nil // a New Quiz's ID is its assignment's
-	case "discussions", "classic_quizzes":
-		path := courseAPI + "/discussion_topics/" + e.ID
-		if e.Kind == "classic_quizzes" {
-			path = courseAPI + "/quizzes/" + e.ID
-		}
-		obj, err := c.Get(cmd.Context(), path)
+	case "discussions":
+		obj, err := c.Get(cmd.Context(), courseAPI+"/discussion_topics/"+e.ID)
 		if err != nil {
 			return "", err
 		}

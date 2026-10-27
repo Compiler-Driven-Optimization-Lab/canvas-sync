@@ -247,8 +247,6 @@ func (a *app) urlCmd() *cobra.Command {
 					u = courseURL + "/assignments/" + e.ID
 				case "discussions":
 					u = courseURL + "/discussion_topics/" + e.ID
-				case "classic_quizzes":
-					u = courseURL + "/quizzes/" + e.ID
 				case "modules":
 					u = courseURL + "/modules#module_" + e.ID
 				case "pages":
