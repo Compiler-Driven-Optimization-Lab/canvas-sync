@@ -455,19 +455,24 @@ func calculated(value any) (*node, error) {
 			el("min").add(text(str(field(v, "min")))), el("max").add(text(str(field(v, "max"))))))
 	}
 	sets := el("var_sets")
+	places := 0 // the most decimal places of any answer, which Canvas rounds to
 	for i, s := range list(field(value, "generated_solutions")) {
+		answer := plainNumber(str(field(s, "output")))
+		if _, frac, ok := strings.Cut(answer, "."); ok && len(frac) > places {
+			places = len(frac)
+		}
 		set := el("var_set", "ident", hashID(fmt.Sprintf("%v\x00%d", field(value, "formula"), i)))
 		for _, in := range list(field(s, "inputs")) {
 			set.add(el("var", "name", str(field(in, "name"))).add(text(str(field(in, "value")))))
 		}
-		sets.add(set.add(el("answer").add(text(plainNumber(str(field(s, "output")))))))
+		sets.add(set.add(el("answer").add(text(answer))))
 	}
 	if len(sets.kids) == 0 {
 		return nil, fmt.Errorf("formula question has no generated solutions")
 	}
 	return el("itemproc_extension").add(el("calculated").add(
 		tolerance,
-		el("formulas", "decimal_places", "", "scientific_notation", strconv.FormatBool(field(value, "scientific_notation") == true)).add(
+		el("formulas", "decimal_places", strconv.Itoa(places), "scientific_notation", strconv.FormatBool(field(value, "scientific_notation") == true)).add(
 			el("formula").add(text(str(field(value, "formula"))))),
 		vars,
 		sets,

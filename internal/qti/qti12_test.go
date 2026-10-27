@@ -62,7 +62,7 @@ Match: b -> y
 		7:  {"fill_in_multiple_blanks_question", `answer_type="dropdown"`, `levenshtein_distance="2" ignore_case="true"`, `scoring_algorithm="TextContainsAnswer"`, `<setvar action="Add" varname="SCORE">25.00</setvar>`},
 		8:  {"essay_question", "<fieldentry>They take more bus cycles.</fieldentry>", `rce="Yes" word_count="No" spell_check="No" word_limit_enabled="No"`},
 		9:  {"file_upload_question"},
-		10: {"calculated_question", `<answer_tolerance margin_type="percent">1%</answer_tolerance>`, "<formula>1 / (1 - F + F / n)</formula>", `<var name="F" scale="2">`, "<var_set ident="},
+		10: {"calculated_question", `<answer_tolerance margin_type="percent">1%</answer_tolerance>`, `<formulas decimal_places="4" scientific_notation="false">`, "<formula>1 / (1 - F + F / n)</formula>", `<var name="F" scale="2">`, "<var_set ident="},
 		11: {"matching_question", "<fieldentry>PartialDeep</fieldentry>", `ident="distractor_0"`, `<setvar action="Add" varname="SCORE">50.00</setvar>`},
 		12: {"categorization_question", "<fieldentry>all_or_nothing</fieldentry>", `rcardinality="Multiple"`},
 		13: {"ordering_question", `rcardinality="Ordered"`, `<material position="top">`, `<ims_render_object shuffle="No">`, `varname="ORDERSCORE"`},
