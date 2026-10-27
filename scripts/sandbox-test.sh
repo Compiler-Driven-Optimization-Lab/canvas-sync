@@ -47,8 +47,9 @@ cleanup() {
 		for f in $created; do rm -f "$work/$f"; done
 		rm -f "$work/.canvasignore"
 		sed -i "/name: $tag group/d" "$work/course.yml"
-		# The first push deletes the content, the second its now-empty group.
-		{ cs push --prune --force && cs push --prune --force; } >/dev/null 2>&1 || echo "clean-up push failed; delete $tag objects by hand" >&2
+		# The first push deletes the content, the second its now-empty group,
+		# once Canvas has caught up with the deletions.
+		{ cs push --prune --force && sleep 5 && cs push --prune --force; } >/dev/null 2>&1 || echo "clean-up push failed; delete $tag objects by hand" >&2
 	fi
 	rm -rf "$work" "$work-submissions"
 	[ "$status" = 0 ] && printf '\nALL STEPS PASSED\n'
