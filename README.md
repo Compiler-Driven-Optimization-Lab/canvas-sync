@@ -382,9 +382,13 @@ QTI content migration, tested against the sandbox), a package gives:
 | file upload | left out | an error: Canvas's importer does not support it |
 | points per answer | all or nothing | all or nothing |
 
-To copy a quiz into another Canvas course, push the quiz file to that
-course instead: that keeps every question type. The QTI 2.1 package is
-for other assessment systems.
+QTI 1.2, Canvas's own export format, does import faithfully: a package
+from `quiz export` and text2qti came into New Quizzes with every question
+right, numeric answers (exact, margin, range), short answer and file
+upload included. text2qti cannot write canvas-sync's extensions, though,
+so a quiz that uses them cannot go that way. To copy any quiz into
+another Canvas course, push the quiz file to that course: that keeps
+every question type. The QTI 2.1 package is for other assessment systems.
 
 ### Modules
 
