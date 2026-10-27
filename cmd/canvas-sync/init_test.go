@@ -40,7 +40,7 @@ func TestInitImportsCourse(t *testing.T) {
 	root := filepath.Join(t.TempDir(), "course")
 
 	var out bytes.Buffer
-	if err := runInit(context.Background(), []string{"-C", root, srv.URL + "/courses/7/pages"}, &out); err != nil {
+	if err := run(context.Background(), []string{"init", "-C", root, srv.URL + "/courses/7/pages"}, &out, &out); err != nil {
 		t.Fatalf("%v\n%s", err, out.String())
 	}
 	cfg, _ := os.ReadFile(filepath.Join(root, "course.yml"))
@@ -59,7 +59,7 @@ func TestInitImportsCourse(t *testing.T) {
 	}
 
 	// A second init must not clobber the configuration.
-	if err := runInit(context.Background(), []string{"-C", root}, &out); err == nil {
+	if err := run(context.Background(), []string{"init", "-C", root}, &out, &out); err == nil {
 		t.Error("second init succeeded without -force")
 	}
 }
@@ -70,7 +70,7 @@ func TestInitWithoutAccess(t *testing.T) {
 	root := t.TempDir()
 
 	var out bytes.Buffer
-	if err := runInit(context.Background(), []string{"-C", root, srv.URL + "/courses/7"}, &out); err != nil {
+	if err := run(context.Background(), []string{"init", "-C", root, srv.URL + "/courses/7"}, &out, &out); err != nil {
 		t.Fatal(err)
 	}
 	if _, err := os.Stat(filepath.Join(root, "pages", "welcome.html")); err == nil {
@@ -83,7 +83,7 @@ func TestInitWithoutAccess(t *testing.T) {
 	// An unreadable course still produces a scaffold.
 	t.Setenv("CANVAS_TOKEN", "token")
 	root = t.TempDir()
-	if err := runInit(context.Background(), []string{"-C", root, srv.URL + "/courses/8"}, &out); err != nil {
+	if err := run(context.Background(), []string{"init", "-C", root, srv.URL + "/courses/8"}, &out, &out); err != nil {
 		t.Fatal(err)
 	}
 	if !strings.Contains(out.String(), "cannot read course 8") {

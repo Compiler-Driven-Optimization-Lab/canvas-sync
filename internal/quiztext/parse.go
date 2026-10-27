@@ -4,7 +4,7 @@
 // the item structure, IDs and HTML are generated.
 //
 // The format is text2qti's, with these extensions, which text2qti itself
-// does not accept (see Quiz.Extensions and canvas-sync quiz check -text2qti):
+// does not accept (see Quiz.Extensions and canvas-sync quiz check --text2qti):
 //
 //   - YAML front matter with the quiz's Canvas settings
 //   - fill in multiple blanks: [[answer]] in question text, with

@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"net/http/httptest"
 	"os"
+	"os/exec"
 	"path/filepath"
 	"sort"
 	"strconv"
@@ -402,5 +403,46 @@ func TestStateForgetsItemsGoneOnBothSides(t *testing.T) {
 	}
 	if len(reloaded.Entries) != 0 {
 		t.Errorf("state still has %v", reloaded.Entries)
+	}
+}
+
+func TestIgnoredFilesAreLeftAlone(t *testing.T) {
+	if _, err := exec.LookPath("git"); err != nil {
+		t.Skip("needs git")
+	}
+	ctx := context.Background()
+	fake := newFakeCanvas()
+	fake.put("pages", 1, map[string]any{"title": "Draft notes", "body": "<p>remote</p>"})
+	srv := httptest.NewServer(fake)
+	defer srv.Close()
+
+	root := t.TempDir()
+	if out, err := exec.Command("git", "-C", root, "init", "-q").CombinedOutput(); err != nil {
+		t.Fatalf("git init: %v %s", err, out)
+	}
+	writeFile(t, root, ".gitignore", "pages/scratch-*.html\n")
+	writeFile(t, root, ".canvasignore", "pages/draft-*\n")
+	writeFile(t, root, "pages/scratch-1.html", "<!--canvas\ntitle: Scratch\n-->\n")
+	writeFile(t, root, "pages/kept.html", "<!--canvas\ntitle: Kept\n-->\n<p>kept</p>\n")
+
+	s := newSyncer(t, srv, root, io.Discard)
+	// The Canvas page would be pulled to pages/draft-notes.html, which is
+	// ignored; the scratch file is ignored by git.
+	expectStatus(t, s, map[string]Change{"pages/kept.html": LocalNew})
+	if err := s.Push(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+
+	// A synced file that becomes ignored is not reported deleted, so prune
+	// cannot delete its page.
+	writeFile(t, root, ".canvasignore", "pages/draft-*\npages/kept.html\n")
+	os.Remove(filepath.Join(root, "pages/kept.html"))
+	s.Prune = true
+	expectStatus(t, s, map[string]Change{})
+	if err := s.Push(ctx, nil); err != nil {
+		t.Fatal(err)
+	}
+	if len(fake.objs["pages"]) != 2 {
+		t.Errorf("pages = %v", fake.objs["pages"])
 	}
 }

@@ -1,93 +1,96 @@
 package main
 
 import (
-	"context"
-	"errors"
-	"flag"
 	"fmt"
-	"io"
 	"net/url"
 	"os"
 	"path/filepath"
+
+	"github.com/spf13/cobra"
 
 	"cdol-infra-canvas/internal/canvas"
 	"cdol-infra-canvas/internal/course"
 	"cdol-infra-canvas/internal/syncer"
 )
 
-// runInit writes a course.yml and content directories. Given a course URL
-// that CANVAS_TOKEN can read, it also pulls the course's existing content;
-// otherwise it leaves an empty scaffold to be filled in by a later pull.
-func runInit(ctx context.Context, args []string, out io.Writer) error {
-	fs := flag.NewFlagSet("init", flag.ContinueOnError)
-	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
-	var root string
+func (a *app) initCmd() *cobra.Command {
 	var force bool
-	fs.StringVar(&root, "C", ".", "")
-	fs.BoolVar(&force, "force", false, "")
-	fs.BoolVar(&force, "f", false, "")
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
-	if fs.NArg() > 1 {
-		return errors.New("init takes at most one course URL")
-	}
+	cmd := &cobra.Command{
+		Use:   "init [course-url]",
+		Short: "Create a course repository, importing an existing course",
+		Long: `Write course.yml and the content directories into the repository given
+by -C (default: the current directory).
 
-	cfgFile := filepath.Join(root, course.File)
-	if _, err := os.Stat(cfgFile); err == nil && !force {
-		return fmt.Errorf("%s already exists (use -force to overwrite it)", cfgFile)
-	}
+The course URL may be any URL inside the course, such as its home page or
+one of its pages. When CANVAS_TOKEN can read the course, init also records
+the course's name and pulls all of its content, so a course built in Canvas
+becomes a repository in one step. Without a URL, or without access, init
+writes a template to fill in and leaves the content directories empty.
 
-	baseURL, courseID := "https://canvas.example.edu", "REPLACE-with-course-id"
-	var client *canvas.Client
-	var name string
-	if fs.NArg() == 1 {
-		var err error
-		if baseURL, courseID, err = course.ParseURL(fs.Arg(0)); err != nil {
-			return err
-		}
-		if token := os.Getenv("CANVAS_TOKEN"); token == "" {
-			fmt.Fprintln(out, "CANVAS_TOKEN is not set; not importing existing content")
-		} else {
-			c := canvas.New(baseURL, token)
-			obj, err := c.Get(ctx, "/api/v1/courses/"+url.PathEscape(courseID))
-			if err != nil {
-				fmt.Fprintf(out, "cannot read course %s, not importing existing content: %v\n", courseID, err)
-			} else {
-				client = c
-				name, _ = obj["name"].(string)
+init does not run git init.`,
+		Example: `  canvas-sync init -C my-course https://canvas.example.edu/courses/123
+  canvas-sync init -C my-course   # template only`,
+		Args: args(cobra.MaximumNArgs(1)),
+		RunE: func(cmd *cobra.Command, args []string) error {
+			out := cmd.OutOrStdout()
+			cfgFile := filepath.Join(a.dir, course.File)
+			if _, err := os.Stat(cfgFile); err == nil && !force {
+				return fmt.Errorf("%s already exists (use --force to overwrite it)", cfgFile)
 			}
-		}
-	}
 
-	if err := os.MkdirAll(root, 0o755); err != nil {
-		return err
-	}
-	if err := os.WriteFile(cfgFile, course.Template(baseURL, courseID, name), 0o644); err != nil {
-		return err
-	}
-	fmt.Fprintln(out, "wrote", cfgFile)
+			baseURL, courseID := "https://canvas.example.edu", "REPLACE-with-course-id"
+			var client *canvas.Client
+			var name string
+			if len(args) == 1 {
+				var err error
+				if baseURL, courseID, err = course.ParseURL(args[0]); err != nil {
+					return err
+				}
+				if token := os.Getenv("CANVAS_TOKEN"); token == "" {
+					fmt.Fprintln(cmd.ErrOrStderr(), "CANVAS_TOKEN is not set; not importing existing content")
+				} else {
+					c := canvas.New(baseURL, token)
+					obj, err := c.Get(cmd.Context(), "/api/v1/courses/"+url.PathEscape(courseID))
+					if err != nil {
+						fmt.Fprintf(cmd.ErrOrStderr(), "cannot read course %s, not importing existing content: %v\n", courseID, err)
+					} else {
+						client = c
+						name, _ = obj["name"].(string)
+					}
+				}
+			}
 
-	cfg, err := course.Load(cfgFile)
-	if err != nil {
-		return err
-	}
-	targets, err := cfg.Targets()
-	if err != nil {
-		return err
-	}
-	for _, t := range targets {
-		if err := os.MkdirAll(filepath.Join(root, filepath.FromSlash(t.Dir)), 0o755); err != nil {
-			return err
-		}
-	}
-	if client == nil {
-		return nil
-	}
+			if err := os.MkdirAll(a.dir, 0o755); err != nil {
+				return err
+			}
+			if err := os.WriteFile(cfgFile, course.Template(baseURL, courseID, name), 0o644); err != nil {
+				return err
+			}
+			fmt.Fprintln(out, "wrote", cfgFile)
 
-	s, err := syncer.New(client, courseID, root, targets, out)
-	if err != nil {
-		return err
+			cfg, err := course.Load(cfgFile)
+			if err != nil {
+				return err
+			}
+			targets, err := cfg.Targets()
+			if err != nil {
+				return err
+			}
+			for _, t := range targets {
+				if err := os.MkdirAll(filepath.Join(a.dir, filepath.FromSlash(t.Dir)), 0o755); err != nil {
+					return err
+				}
+			}
+			if client == nil {
+				return nil
+			}
+			s, err := syncer.New(client, courseID, a.dir, targets, out)
+			if err != nil {
+				return err
+			}
+			return s.Pull(cmd.Context(), nil)
+		},
 	}
-	return s.Pull(ctx, nil)
+	cmd.Flags().BoolVarP(&force, "force", "f", false, "overwrite an existing course.yml")
+	return cmd
 }

@@ -116,7 +116,7 @@ func Report(ctx context.Context, c *canvas.Client, course, root string, targets 
 	}
 	if len(drop) > 0 {
 		sort.Strings(drop)
-		fmt.Fprintf(out, "\nTo drop the %d suggested identical copies:\n  git rm %s\n  canvas-sync push -prune -n   # review, then without -n\n", len(drop), strings.Join(drop, " "))
+		fmt.Fprintf(out, "\nTo drop the %d suggested identical copies:\n  git rm %s\n  canvas-sync push --prune --dry-run   # review, then without -n\n", len(drop), strings.Join(drop, " "))
 	}
 	return nil
 }

@@ -199,10 +199,10 @@ questions updates the quiz in place and keeps students' responses with
 their questions. Like Markdown pages, text quizzes only go one way.
 
 ```sh
-canvas-sync quiz convert -w quizzes/quiz-1.yml   # replace a pulled quiz with its text form
+canvas-sync quiz convert --write quizzes/quiz-1.yml   # replace a pulled quiz with its text form
 canvas-sync quiz build quizzes/quiz-1.md         # print the structured .yml it compiles to
 canvas-sync quiz check quizzes/*.md              # validate
-canvas-sync quiz check -text2qti quizzes/x.md    # also reject extensions
+canvas-sync quiz check --text2qti quizzes/x.md    # also reject extensions
 canvas-sync quiz export quizzes/x.md > x.txt     # a file text2qti reads, for QTI export
 ```
 
@@ -289,7 +289,7 @@ as, which is the form Canvas accepts.
 The rendered HTML is what is hashed and pushed, so editing a layout or a
 style marks every page that uses it as modified. Markdown files only go one
 way: an edit made in Canvas is reported, but `pull` never overwrites the
-Markdown, and `push -force` replaces the Canvas edit.
+Markdown, and `push --force` replaces the Canvas edit.
 
 `examples/cdol-infra` holds the CDOL home page as `pages/home-page.md` with
 its banner, navigation and footer in `layouts/`, and the instructor's name
@@ -297,15 +297,19 @@ and Discord link in `course.yml`'s vars.
 
 ## Usage
 
+Build it with `go build ./cmd/canvas-sync` (Go 1.22 or later). Every
+command has detailed help: `canvas-sync --help`, `canvas-sync push --help`.
+Shell completion: `canvas-sync completion bash|zsh|fish|powershell`.
+
 ```sh
-export CANVAS_TOKEN=...          # Account > Settings > New access token
+export CANVAS_TOKEN=...                # Account > Settings > New access token
 canvas-sync status
 canvas-sync pull
-canvas-sync push -n              # preview
+canvas-sync push --dry-run             # preview
 canvas-sync push
-canvas-sync push -prune          # also delete what was deleted locally
-canvas-sync dupes                # find copies left by course imports
-canvas-sync push -C ../other-course ../other-course/pages/home.html
+canvas-sync push --prune               # also delete what was deleted locally
+canvas-sync dupes                      # find copies left by course imports
+canvas-sync -C ../other-course status  # another course repository
 ```
 
 `status` reports each file as new locally, modified locally, modified in
@@ -316,12 +320,38 @@ byte for byte. Changes are tracked through `.canvas-state.json` instead: a
 hash of each file as last synced, and a version of the Canvas object, which
 is its `updated_at` where Canvas reports one and otherwise a hash of its
 synced content. Neither `push` nor `pull` overwrites an edit made on the
-other side unless you pass `-force`. `-force` also lets `push` adopt an
+other side unless you pass `--force`. `--force` also lets `push` adopt an
 existing Canvas object with the same title instead of creating a duplicate.
 
-Deleting a file and running `push -prune` deletes the object in Canvas,
-unless it was edited in Canvas since the last sync (add `-force`). Without
-`-prune`, deletions are only reported.
+Deleting a file and running `push --prune` deletes the object in Canvas,
+unless it was edited in Canvas since the last sync (add `--force`). Without
+`--prune`, deletions are only reported.
+
+### Ignored files
+
+Files git ignores are not synced, and neither are files matching
+`.canvasignore` at the course root, which uses gitignore syntax and also
+covers files git tracks (drafts, notes, a template you keep beside the
+content). Ignoring a file never deletes anything in Canvas: an ignored file
+that was synced is simply left alone, and Canvas objects whose file would
+be ignored are not pulled. Patterns are relative to the top of the git
+repository. Outside a git repository nothing is ignored.
+
+### Submissions
+
+```sh
+canvas-sync submissions assignments/lab-1.html -o ~/grading
+canvas-sync submissions --all -o ~/grading --attempts
+```
+
+Downloads each student's files, text entry and link into
+`<assignment>-<id>/<student>-<user id>/` (or `anonymous-<id>` under
+anonymous grading), with a `submissions.csv` of attempts, submission times,
+lateness and scores. An assignment is a synced assignment, graded
+discussion or quiz file, or a Canvas assignment ID. Re-running downloads
+only what is new. Quiz responses are not files; their scores are in the
+CSV. canvas-sync warns when the output directory is in a git repository
+that does not ignore it.
 
 ## Cleaning up duplicates
 
@@ -335,33 +365,38 @@ Copies whose contents differ are left for review. The suggested cleanup is:
 ```sh
 canvas-sync dupes
 git rm <the suggested copies>
-canvas-sync push -prune -n       # review
-canvas-sync push -prune
+canvas-sync push --prune --dry-run       # review
+canvas-sync push --prune
 ```
 
 Modules duplicated by the import show up in the report too. Deleting a
 page also removes the module items that link to it, so decide which copy
 of each module to keep first, then keep the content that module links to;
-after `push -prune`, run `pull` to update the affected module files. Deleted pages can be restored from the course's
+after `push --prune`, run `pull` to update the affected module files. Deleted pages can be restored from the course's
 `/undelete` page.
 
 ## Running in CI
 
-In CI the course repository is the source of truth, so run `push -force`:
+In CI the course repository is the source of truth: pull requests preview
+what would change, and the default branch publishes, then commits
+`.canvas-state.json` (and quiz and module files push rewrote with new IDs)
+back with `[skip ci]`, so the next run knows what is synced. Both
+templates run `scripts/ci-sync.sh` and allow one sync at a time.
 
-```sh
-go build -o canvas-sync ./cmd/canvas-sync   # from a checkout of this repo
-CANVAS_TOKEN=$CANVAS_TOKEN ./canvas-sync push -force -C path/to/course
-```
+**GitHub.** This repository is a composite action; copy
+`examples/ci/github-workflow.yml` to `.github/workflows/canvas.yml` in the
+course repository, point `uses:` at where canvas-sync is hosted, and add a
+`CANVAS_TOKEN` secret. Inputs: `canvas-token`, `directory`, `dry-run`,
+`force` (default true), `prune`, `commit` (default true).
 
-`push` updates `.canvas-state.json` (and quiz and module files, with new
-item IDs). Every command warns while the state file has uncommitted
-changes. Commit them back so later runs skip unchanged files and quizzes do not gain
-duplicate items. If the state is not committed, later runs still converge
-for HTML content: files changed since the committed state are pushed again,
-and new files are matched to the Canvas objects they created by title. The
-exception is a title changed before its state was committed, which creates
-a duplicate.
+**GitLab.** `templates/canvas-sync.yml` is a CI/CD component (or include)
+with a `canvas:preview` job for merge requests and `canvas:publish` for the
+default branch; see `examples/ci/gitlab-ci.yml`. Set `CANVAS_TOKEN` and
+`CANVAS_SYNC_PUSH_TOKEN` (a project access token with `write_repository`,
+since the job token cannot push) as masked CI/CD variables.
+
+Elsewhere, build canvas-sync and run the script with the environment
+variables documented at its top.
 
 ## Adding a content type
 

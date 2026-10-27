@@ -171,3 +171,30 @@ func nextLink(header string) string {
 	}
 	return ""
 }
+
+// Download copies the file at rawURL, a URL on the Canvas instance such as
+// an attachment's, to w. Canvas redirects downloads to its file store; the
+// HTTP client drops the token on redirects that leave the instance's host.
+func (c *Client) Download(ctx context.Context, rawURL string, w io.Writer) error {
+	if !strings.HasPrefix(rawURL, c.BaseURL+"/") {
+		return fmt.Errorf("refusing to download %s, which is not on %s", rawURL, c.BaseURL)
+	}
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, rawURL, nil)
+	if err != nil {
+		return err
+	}
+	req.Header.Set("Authorization", "Bearer "+c.Token)
+	// No overall timeout: files can be large; ctx cancels a stalled one.
+	client := &http.Client{Transport: c.HTTP.Transport}
+	resp, err := client.Do(req)
+	if err != nil {
+		return err
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode >= 300 {
+		body, _ := io.ReadAll(io.LimitReader(resp.Body, 500))
+		return &Error{Method: http.MethodGet, URL: rawURL, Status: resp.StatusCode, Body: string(body)}
+	}
+	_, err = io.Copy(w, resp.Body)
+	return err
+}

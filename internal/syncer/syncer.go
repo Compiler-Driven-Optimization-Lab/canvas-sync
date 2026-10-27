@@ -62,12 +62,14 @@ type Syncer struct {
 	Targets  []kind.Target
 	Render   kind.Renderer // nil rejects Markdown files
 	Out      io.Writer
+	Warn     io.Writer // warnings; Out when nil
 	DryRun   bool
 	Force    bool
 	Prune    bool // let push delete Canvas objects whose files were deleted
 
 	state      *State
 	stateDirty bool     // entries were dropped from state but not yet saved
+	noGit      bool     // no git repository, so nothing is ignored
 	refs       refIndex // synced files with a Canvas object, for kind.Linker
 }
 
@@ -167,9 +169,25 @@ func (s *Syncer) targetStatus(ctx context.Context, t kind.Target) ([]Item, error
 	if err != nil {
 		return nil, err
 	}
+	// Ignored files are left alone: not pushed, never reported deleted (so
+	// prune cannot delete their objects) and not pulled.
+	var candidates []string
+	candidates = append(candidates, files...)
+	for p, e := range s.state.Entries {
+		if e.Kind == spec.Key {
+			candidates = append(candidates, p)
+		}
+	}
+	ignored, err := s.ignored(candidates)
+	if err != nil {
+		return nil, err
+	}
 	var items []Item
 	onDisk := map[string]bool{}
 	for _, p := range files {
+		if ignored[p] {
+			continue
+		}
 		data, err := s.load(p, t.Kind)
 		if err != nil {
 			return nil, fmt.Errorf("%s: %w", p, err)
@@ -207,7 +225,7 @@ func (s *Syncer) targetStatus(ctx context.Context, t kind.Target) ([]Item, error
 			continue
 		}
 		tracked[e.ID], taken[p] = true, true
-		if onDisk[p] {
+		if onDisk[p] || ignored[p] {
 			continue
 		}
 		if r := remote[e.ID]; r != nil {
@@ -228,6 +246,8 @@ func (s *Syncer) targetStatus(ctx context.Context, t kind.Target) ([]Item, error
 		}
 	}
 	sort.Strings(ids)
+	var fresh []Item
+	var freshPaths []string
 	for _, id := range ids {
 		r := remote[id]
 		p := t.Dir + "/" + r.Slug + spec.Ext
@@ -235,7 +255,16 @@ func (s *Syncer) targetStatus(ctx context.Context, t kind.Target) ([]Item, error
 			p = t.Dir + "/" + r.Slug + "-" + id + spec.Ext
 		}
 		taken[p] = true
-		items = append(items, Item{Path: p, Target: t, ID: id, Change: RemoteNew, remote: r})
+		fresh = append(fresh, Item{Path: p, Target: t, ID: id, Change: RemoteNew, remote: r})
+		freshPaths = append(freshPaths, p)
+	}
+	if ignored, err = s.ignored(freshPaths); err != nil {
+		return nil, err
+	}
+	for _, it := range fresh {
+		if !ignored[it.Path] {
+			items = append(items, it)
+		}
 	}
 	return items, nil
 }
@@ -300,28 +329,28 @@ func (s *Syncer) Pull(ctx context.Context, paths []string) error {
 		switch it.Change {
 		case RemoteModified, Conflict:
 			if md {
-				s.skip(it, "modified in Canvas, but generated from Markdown; edit the .md file, or push -force to overwrite the Canvas edit")
+				s.skip(it, "modified in Canvas, but generated from Markdown; edit the .md file, or push --force to overwrite the Canvas edit")
 				continue
 			}
 			if it.Change == Conflict && !s.Force {
-				s.skip(it, "modified in both; pull -force to replace it with the Canvas version")
+				s.skip(it, "modified in both; pull --force to replace it with the Canvas version")
 				continue
 			}
 			err = s.pull(ctx, it)
 		case RemoteNew:
 			if _, statErr := os.Stat(s.abs(it.Path)); statErr == nil && !s.Force {
-				s.skip(it, "an untracked local file has this name; push -force to adopt the Canvas %s, or pull -force to overwrite the file", it.Target.Kind.Spec().Name)
+				s.skip(it, "an untracked local file has this name; push --force to adopt the Canvas %s, or pull --force to overwrite the file", it.Target.Kind.Spec().Name)
 				continue
 			}
 			err = s.pull(ctx, it)
 		case LocalDeleted:
 			if md || !s.Force {
-				s.skip(it, "deleted locally; push -prune to delete it in Canvas, or pull -force to restore it")
+				s.skip(it, "deleted locally; push --prune to delete it in Canvas, or pull --force to restore it")
 				continue
 			}
 			err = s.pull(ctx, it)
 		case RemoteDeleted:
-			s.skip(it, "deleted in Canvas; delete the file, or push -force to recreate it")
+			s.skip(it, "deleted in Canvas; delete the file, or push --force to recreate it")
 		}
 		if err != nil {
 			return err
@@ -354,13 +383,13 @@ func (s *Syncer) Push(ctx context.Context, paths []string) error {
 			err = s.push(ctx, it, it.ID)
 		case Conflict:
 			if !s.Force {
-				s.skip(it, "modified in Canvas since the last sync; pull first, or push -force to overwrite")
+				s.skip(it, "modified in Canvas since the last sync; pull first, or push --force to overwrite")
 				continue
 			}
 			err = s.push(ctx, it, it.ID)
 		case RemoteDeleted:
 			if !s.Force {
-				s.skip(it, "deleted in Canvas; push -force to recreate it")
+				s.skip(it, "deleted in Canvas; push --force to recreate it")
 				continue
 			}
 			err = s.push(ctx, it, "")
@@ -408,7 +437,7 @@ func (s *Syncer) pushNew(ctx context.Context, it Item, items []Item) error {
 			return nil
 		}
 		if !s.Force {
-			s.skip(it, "Canvas already has a %s titled %q; push -force to adopt and overwrite it", spec.Name, title)
+			s.skip(it, "Canvas already has a %s titled %q; push --force to adopt and overwrite it", spec.Name, title)
 			return nil
 		}
 		return s.push(ctx, it, other.ID)
@@ -433,7 +462,7 @@ func (s *Syncer) push(ctx context.Context, it Item, id string) error {
 
 	res, err := k.Push(ctx, s.Client, s.CourseID, id, it.local)
 	for _, w := range res.Warnings {
-		fmt.Fprintf(s.Out, "warning %s: %s\n", it.Path, w)
+		s.warn("%s: %s", it.Path, w)
 	}
 	if err != nil {
 		if res.ID == "" {
@@ -463,11 +492,11 @@ func (s *Syncer) push(ctx context.Context, it Item, id string) error {
 
 func (s *Syncer) delete(ctx context.Context, it Item) error {
 	if !s.Prune {
-		s.skip(it, "deleted locally; push -prune to delete it in Canvas")
+		s.skip(it, "deleted locally; push --prune to delete it in Canvas")
 		return nil
 	}
 	if e := s.state.Entries[it.Path]; e != nil && e.Version != it.remote.Version && !s.Force {
-		s.skip(it, "modified in Canvas since the last sync; push -prune -force to delete it anyway")
+		s.skip(it, "modified in Canvas since the last sync; push --prune --force to delete it anyway")
 		return nil
 	}
 	s.report("delete", it)
@@ -523,6 +552,14 @@ func (s *Syncer) report(action string, it Item) {
 		prefix = "(dry run) "
 	}
 	fmt.Fprintf(s.Out, "%s%-7s %s\n", prefix, action, it.Path)
+}
+
+func (s *Syncer) warn(format string, args ...any) {
+	w := s.Warn
+	if w == nil {
+		w = s.Out
+	}
+	fmt.Fprintf(w, "warning: "+format+"\n", args...)
 }
 
 func (s *Syncer) skip(it Item, format string, args ...any) {

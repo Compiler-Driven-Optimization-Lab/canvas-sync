@@ -1,159 +1,188 @@
-// Command canvas-sync keeps a Canvas course's pages and assignment
-// descriptions in sync with HTML files in a git repository.
+// Command canvas-sync keeps a Canvas course's pages, assignments,
+// discussions, quizzes and modules in sync with files in a git repository.
 package main
 
 import (
 	"bytes"
 	"context"
 	"errors"
-	"flag"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"os/signal"
 	"path/filepath"
 
+	"github.com/spf13/cobra"
+
 	"cdol-infra-canvas/internal/canvas"
 	"cdol-infra-canvas/internal/course"
-	"cdol-infra-canvas/internal/dupes"
+	"cdol-infra-canvas/internal/kind"
 	"cdol-infra-canvas/internal/syncer"
 )
-
-const usage = `usage: canvas-sync <command> [flags] [paths...]
-       canvas-sync init [-C dir] [-f] [course-url]
-
-commands:
-  init     scaffold a course repository; with a course URL and a token,
-           also pull the course's existing content
-  status   show how local files differ from Canvas
-  pull     write Canvas changes into local files
-  push     upload local changes to Canvas
-  dupes    report Canvas objects that share a title, and which copy to keep
-  quiz     build, convert, check and export text quizzes (canvas-sync quiz)
-
-flags (before paths):
-  -n, -dry-run  show what would happen without changing anything
-  -f, -force    overwrite on conflicts and adopt same-titled Canvas content
-  -prune        (push) delete Canvas objects whose files were deleted
-  -C dir        course repository root containing course.yml (default ".")
-
-environment:
-  CANVAS_TOKEN  Canvas API access token (required)
-`
 
 func main() {
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
 	defer stop()
-	if err := run(ctx, os.Args[1:]); err != nil {
+	if err := run(ctx, os.Args[1:], os.Stdout, os.Stderr); err != nil {
 		fmt.Fprintln(os.Stderr, "canvas-sync:", err)
 		os.Exit(1)
 	}
 }
 
-func run(ctx context.Context, args []string) error {
-	if len(args) == 0 || args[0] == "help" || args[0] == "-h" || args[0] == "--help" {
-		fmt.Fprint(os.Stderr, usage)
+// run executes a command line, for main and tests.
+func run(ctx context.Context, args []string, stdout, stderr io.Writer) error {
+	root := newRoot()
+	root.SetArgs(args)
+	root.SetOut(stdout)
+	root.SetErr(stderr)
+	cmd, err := root.ExecuteContextC(ctx)
+	var u usageError
+	if errors.As(err, &u) {
+		return fmt.Errorf("%w\nSee '%s --help'.", err, cmd.CommandPath())
+	}
+	return err
+}
+
+// usageError is a mistake in the command line, as opposed to a failure
+// while running; run points the user at the command's help for it.
+type usageError struct{ error }
+
+func usagef(format string, args ...any) error {
+	return usageError{fmt.Errorf(format, args...)}
+}
+
+// args marks argument errors as usage errors.
+func args(check cobra.PositionalArgs) cobra.PositionalArgs {
+	return func(cmd *cobra.Command, a []string) error {
+		if err := check(cmd, a); err != nil {
+			return usageError{err}
+		}
 		return nil
 	}
-	cmd, args := args[0], args[1:]
-	if cmd == "init" {
-		return runInit(ctx, args, os.Stdout)
-	}
-	if cmd == "quiz" {
-		return runQuiz(args, os.Stdout)
-	}
-	if cmd != "status" && cmd != "pull" && cmd != "push" && cmd != "dupes" {
-		return fmt.Errorf("unknown command %q (try canvas-sync help)", cmd)
-	}
+}
 
-	fs := flag.NewFlagSet(cmd, flag.ContinueOnError)
-	fs.Usage = func() { fmt.Fprint(os.Stderr, usage) }
-	var dryRun, force, prune bool
-	var root string
-	fs.BoolVar(&dryRun, "dry-run", false, "")
-	fs.BoolVar(&dryRun, "n", false, "")
-	fs.BoolVar(&force, "force", false, "")
-	fs.BoolVar(&force, "f", false, "")
-	fs.StringVar(&root, "C", ".", "")
-	if cmd == "push" {
-		fs.BoolVar(&prune, "prune", false, "")
-	}
-	if err := fs.Parse(args); err != nil {
-		return err
-	}
+// app holds the global flags shared by every command.
+type app struct {
+	dir string
+}
 
-	cfg, err := course.Load(filepath.Join(root, course.File))
+func newRoot() *cobra.Command {
+	cobra.EnableCommandSorting = false // keep workflow order: init, status, pull, push
+	a := &app{}
+	root := &cobra.Command{
+		Use:   "canvas-sync",
+		Short: "Keep a Canvas course in sync with a git repository",
+		Long: `canvas-sync keeps a Canvas course's pages, assignments, discussions,
+quizzes and modules in sync with files in a course repository: a git
+repository with a course.yml at its root.
+
+Pages, assignments and discussions are HTML or Markdown files with a
+metadata header; quizzes are YAML or text2qti-style text; modules are YAML
+that refer to the other files by path. .canvas-state.json records what was
+last synced and should be committed. Files ignored by git, or listed in a
+.canvasignore file, are left out.
+
+Commands that talk to Canvas read an API access token from CANVAS_TOKEN
+(in Canvas: Account > Settings > New access token).`,
+		Example: `  canvas-sync init -C my-course https://canvas.example.edu/courses/123
+  canvas-sync status
+  canvas-sync push --dry-run
+  canvas-sync push pages/syllabus.md`,
+		SilenceUsage:  true, // runtime errors are not usage errors
+		SilenceErrors: true, // main prints them once
+	}
+	root.SetFlagErrorFunc(func(_ *cobra.Command, err error) error { return usageError{err} })
+	root.PersistentFlags().StringVarP(&a.dir, "dir", "C", ".", "course repository `root`, which holds course.yml")
+	root.AddGroup(
+		&cobra.Group{ID: "sync", Title: "Syncing:"},
+		&cobra.Group{ID: "tools", Title: "Tools:"},
+	)
+	for _, c := range []*cobra.Command{a.initCmd(), a.statusCmd(), a.pullCmd(), a.pushCmd()} {
+		c.GroupID = "sync"
+		root.AddCommand(c)
+	}
+	for _, c := range []*cobra.Command{a.dupesCmd(), a.quizCmd(), a.submissionsCmd()} {
+		c.GroupID = "tools"
+		root.AddCommand(c)
+	}
+	root.SetHelpCommandGroupID("tools")
+	root.SetCompletionCommandGroupID("tools")
+	return root
+}
+
+// session is an opened course repository.
+type session struct {
+	cfg     *course.Config
+	targets []kind.Target
+	client  *canvas.Client
+	syncer  *syncer.Syncer
+}
+
+// open loads course.yml and connects to Canvas.
+func (a *app) open(cmd *cobra.Command) (*session, error) {
+	cfg, err := a.config()
 	if err != nil {
-		return err
+		return nil, err
 	}
 	targets, err := cfg.Targets()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	renderer, err := cfg.Renderer(root)
+	renderer, err := cfg.Renderer(a.dir)
 	if err != nil {
-		return err
+		return nil, err
 	}
+	client, err := a.client(cfg)
+	if err != nil {
+		return nil, err
+	}
+	s, err := syncer.New(client, cfg.Canvas.CourseID, a.dir, targets, cmd.OutOrStdout())
+	if err != nil {
+		return nil, err
+	}
+	s.Render = renderer
+	s.Warn = cmd.ErrOrStderr()
+	return &session{cfg: cfg, targets: targets, client: client, syncer: s}, nil
+}
+
+func (a *app) config() (*course.Config, error) {
+	cfg, err := course.Load(filepath.Join(a.dir, course.File))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil, fmt.Errorf("no %s in %s; run canvas-sync init, or point -C at the course repository", course.File, a.dir)
+	}
+	return cfg, err
+}
+
+func (a *app) client(cfg *course.Config) (*canvas.Client, error) {
 	token := os.Getenv("CANVAS_TOKEN")
 	if token == "" {
-		return errors.New("CANVAS_TOKEN is not set")
+		return nil, errors.New("CANVAS_TOKEN is not set (create a token in Canvas under Account > Settings)")
 	}
-	paths, err := relPaths(root, fs.Args())
-	if err != nil {
-		return err
-	}
-
-	client := canvas.New(cfg.Canvas.BaseURL, token)
-	s, err := syncer.New(client, cfg.Canvas.CourseID, root, targets, os.Stdout)
-	if err != nil {
-		return err
-	}
-	s.Render, s.DryRun, s.Force, s.Prune = renderer, dryRun, force, prune
-
-	defer warnUncommitted(root)
-	switch cmd {
-	case "status":
-		items, err := s.Status(ctx, paths)
-		if err != nil {
-			return err
-		}
-		if len(items) == 0 {
-			fmt.Println("everything is in sync")
-		}
-		for _, it := range items {
-			fmt.Printf("%-20s %s\n", it.Change, it.Path)
-		}
-		return nil
-	case "pull":
-		return s.Pull(ctx, paths)
-	case "dupes":
-		return dupes.Report(ctx, client, cfg.Canvas.CourseID, root, targets, s.Tracked, os.Stdout)
-	default:
-		return s.Push(ctx, paths)
-	}
+	return canvas.New(cfg.Canvas.BaseURL, token), nil
 }
 
 // warnUncommitted reminds the user to commit the state file. Without it
 // committed, other clones and CI do not know which Canvas object each file
 // is, and push can create duplicates.
-func warnUncommitted(root string) {
-	out, err := exec.Command("git", "-C", root, "status", "--porcelain", "--", syncer.StateFile).Output()
+func (a *app) warnUncommitted(cmd *cobra.Command) {
+	out, err := exec.Command("git", "-C", a.dir, "status", "--porcelain", "--", syncer.StateFile).Output()
 	if err != nil || len(bytes.TrimSpace(out)) == 0 {
 		return // not a git repository, or nothing to commit
 	}
-	fmt.Fprintf(os.Stderr, "warning: %s has uncommitted changes; commit it so that other clones and CI know what is synced\n", syncer.StateFile)
+	fmt.Fprintf(cmd.ErrOrStderr(), "warning: %s has uncommitted changes; commit it so that other clones and CI know what is synced\n", syncer.StateFile)
 }
 
-// relPaths makes command-line paths relative to the repository root, which
-// is how items are keyed.
-func relPaths(root string, args []string) ([]string, error) {
-	absRoot, err := filepath.Abs(root)
+// relPaths makes command-line paths, which are relative to the working
+// directory, relative to the repository root, which is how items are keyed.
+func (a *app) relPaths(args []string) ([]string, error) {
+	absRoot, err := filepath.Abs(a.dir)
 	if err != nil {
 		return nil, err
 	}
 	var out []string
-	for _, a := range args {
-		abs, err := filepath.Abs(a)
+	for _, arg := range args {
+		abs, err := filepath.Abs(arg)
 		if err != nil {
 			return nil, err
 		}
