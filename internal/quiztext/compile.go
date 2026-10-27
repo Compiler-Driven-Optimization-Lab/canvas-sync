@@ -592,12 +592,17 @@ func (s *idSource) reset(kind string) {
 	}
 }
 
-var markupRe = regexp.MustCompile("[*_`#>\\[\\]$]|\\]\\([^)]*\\)|<[^>]*>")
+var (
+	// linkRe matches a Markdown link or image, whose text stays in a title.
+	linkRe   = regexp.MustCompile(`!?\[([^\]]*)\]\([^)]*\)`)
+	markupRe = regexp.MustCompile("[*_`#>\\[\\]$]|<[^>]*>")
+)
 
 // defaultTitle names an untitled question after its text, which unlike its
 // number does not change when questions are inserted before it.
 func defaultTitle(text string) string {
 	line, _, _ := strings.Cut(strings.TrimSpace(text), "\n")
+	line = linkRe.ReplaceAllString(line, "$1")
 	line = strings.Join(strings.Fields(markupRe.ReplaceAllString(line, "")), " ")
 	if r := []rune(line); len(r) > 50 {
 		line = strings.TrimSpace(string(r[:50])) + "…"

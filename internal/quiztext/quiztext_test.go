@@ -651,3 +651,16 @@ func TestBuildSettings(t *testing.T) {
 		t.Errorf("question file settings: %v, %v", err, f.Items)
 	}
 }
+
+func TestDefaultTitle(t *testing.T) {
+	for text, want := range map[string]string{
+		"Explain [the cache](/courses/1/pages/caches).":   "Explain the cache.",
+		"See ![a diagram](img/x.png) and `code` **here**": "See a diagram and code here",
+		"[[64]] bytes per line":                           "64 bytes per line",
+		"":                                                "Question",
+	} {
+		if got := defaultTitle(text); got != want {
+			t.Errorf("defaultTitle(%q) = %q, want %q", text, got, want)
+		}
+	}
+}
