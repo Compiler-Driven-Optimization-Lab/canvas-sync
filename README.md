@@ -617,7 +617,9 @@ existing Canvas object with the same title instead of creating a duplicate.
 
 Deleting a file and running `push --prune` deletes the object in Canvas,
 unless it was edited in Canvas since the last sync (add `--force`). Without
-`--prune`, deletions are only reported.
+`--prune`, deletions are only reported. Deletions run before anything else,
+modules first, since Canvas edits a module when content it lists is
+deleted.
 
 ### Ignored files
 
@@ -685,11 +687,29 @@ course repository, point `uses:` at where canvas-sync is hosted, and add a
 `CANVAS_TOKEN` secret. Inputs: `canvas-token`, `directory`, `dry-run`,
 `force` (default true), `prune`, `commit` (default true).
 
-**GitLab.** `templates/canvas-sync.yml` is a CI/CD component (or include)
-with a `canvas:preview` job for merge requests and `canvas:publish` for the
-default branch; see `examples/ci/gitlab-ci.yml`. Set `CANVAS_TOKEN` and
-`CANVAS_SYNC_PUSH_TOKEN` (a project access token with `write_repository`,
-since the job token cannot push) as masked CI/CD variables.
+**GitLab.** `templates/canvas-sync.yml` is a reusable CI/CD component
+(also usable as a plain `include: project:`); copy
+`examples/ci/gitlab-ci.yml` to the course repository's `.gitlab-ci.yml`.
+It runs:
+
+| Job | When | Does |
+|---|---|---|
+| `canvas:build` | every pipeline | builds canvas-sync once, for the other jobs |
+| `canvas:check` | every pipeline | `canvas-sync check`, offline; needs no token |
+| `canvas:preview` | merge requests | `status` and `push --dry-run`: what merging would change |
+| `canvas:publish` | the default branch | `push` (with `--force`, and `--prune` if asked), then commits the sync state back |
+| `canvas:drift` | scheduled pipelines | `status`; fails when the course was edited in Canvas |
+
+Inputs: `tool-repository`, `tool-ref` (pin a release tag), `directory`,
+`force` (default true), `prune`, `image`, `check-stage`, `publish-stage`.
+Set `CANVAS_TOKEN` and `CANVAS_SYNC_PUSH_TOKEN` (a project access token
+with `write_repository`, since the job token cannot push) as masked CI/CD
+variables, and allow the course project under the canvas-sync project's
+job token permissions, since the jobs clone canvas-sync with the job
+token. Add a daily pipeline schedule for drift reports. This repository's
+own `.gitlab-ci.yml` tests every change and turns version tags (`1.2.0`)
+into releases, which publish the component to the CI/CD catalog once the
+project is marked as a catalog resource.
 
 Elsewhere, build canvas-sync and run the script with the environment
 variables documented at its top.
@@ -701,6 +721,6 @@ anything with the usual `/api/v1/courses/:id/<collection>` endpoints can be
 added as another `resource.Kind`, with a `Suffix` naming its files. Types with other shapes implement the
 `kind.Kind` interface, as `internal/newquiz` does; one that refers to other
 synced content implements `kind.Linker`, and `kind.Relative` when it refers
-to files by relative path, as `internal/modules` does.
-Register any of them in
-`course.Kinds`.
+to files by relative path, as `internal/modules` does. One whose objects'
+place in Canvas follows their files' paths implements `kind.Located`, as
+`internal/files` does. Register any of them in `course.Kinds`.
