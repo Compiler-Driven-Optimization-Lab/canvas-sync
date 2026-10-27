@@ -190,10 +190,13 @@ func (r *Renderer) Fragment(markdown string) (string, error) {
 }
 
 // In returns a renderer for a file in dir, which resolves links to
-// repository files with files.
+// repository files with files, or with r's when files is nil.
 func (r *Renderer) In(dir string, files kind.FileLinker) kind.Renderer {
 	c := *r
-	c.dir, c.files = dir, files
+	c.dir = dir
+	if files != nil {
+		c.files = files
+	}
 	return &c
 }
 
@@ -292,18 +295,22 @@ func (r *Renderer) resolve(v string, image bool) (string, error) {
 	return r.repoFile(v, image)
 }
 
-// repoFile resolves a link to a file in the repository: a path relative to
-// the rendered file's directory, or from the root with a leading slash. A
-// leading slash may also start a Canvas path (/courses/1/pages/x), which
-// is kept when no repository file has it; a relative link must name one.
+// repoFile resolves a link to a file in the repository, a plain file or
+// synced content. A path is from the repository root, or from the
+// rendered file's directory when it starts with ./ or ../. A leading
+// slash may also start a Canvas path (/courses/1/pages/x), which is kept
+// when no repository file has it; any other path must name one.
 func (r *Renderer) repoFile(v string, image bool) (string, error) {
 	u, err := url.Parse(v)
 	if r.files == nil || err != nil || u.Scheme != "" || u.Host != "" || u.Path == "" || strings.HasPrefix(v, "//") {
 		return v, nil
 	}
-	p := path.Join(r.dir, u.Path)
 	rooted := strings.HasPrefix(u.Path, "/")
-	if rooted {
+	var p string
+	switch {
+	case strings.HasPrefix(u.Path, "./") || strings.HasPrefix(u.Path, "../"):
+		p = path.Join(r.dir, u.Path)
+	default:
 		p = path.Clean(strings.TrimPrefix(u.Path, "/"))
 	}
 	if !filepath.IsLocal(filepath.FromSlash(p)) {
@@ -317,11 +324,14 @@ func (r *Renderer) repoFile(v string, image bool) (string, error) {
 	case err != nil:
 		return "", err
 	case ok:
+		if u.Fragment != "" {
+			link += "#" + u.Fragment
+		}
 		return link, nil
 	case rooted:
 		return v, nil
 	}
-	return "", fmt.Errorf("link %s: %s is not a file canvas-sync uploads (files go under modules/ or unfiled/)", v, p)
+	return "", fmt.Errorf("link %s: %s is not a file or content that canvas-sync syncs (paths are from the repository root; start a path with ./ for one relative to this file)", v, p)
 }
 
 func (r *Renderer) file(alias string) (string, error) {

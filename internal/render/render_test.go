@@ -132,25 +132,29 @@ func TestLinksToRepositoryFiles(t *testing.T) {
 				u += "/preview"
 			}
 			return u, true, nil
+		case "modules/week-1/lab.assignment.md":
+			return "/courses/1/assignments/4", true, nil
 		}
 		return "", false, nil
 	}
 	r := newRenderer(t, nil).In("modules/week-1", files)
-	got, err := r.Fragment("[the syllabus](syllabus.pdf) ![logo](../../unfiled/logo.png) [root](/unfiled/logo.png) " +
-		"[page](/courses/1/pages/x) [web](https://example.com/a.pdf) [anchor](#top)")
+	got, err := r.Fragment("[the syllabus](./syllabus.pdf) ![logo](unfiled/logo.png) [rooted](/unfiled/logo.png) " +
+		"[lab](modules/week-1/lab.assignment.md#part-2) [page](/courses/1/pages/x) [web](https://example.com/a.pdf) [anchor](#top)")
 	if err != nil {
 		t.Fatal(err)
 	}
 	for _, want := range []string{`<a href="/courses/1/files/9">the syllabus</a>`, `<img src="/courses/1/files/9/preview" alt="logo"/>`,
-		`<a href="/courses/1/files/9">root</a>`, `<a href="/courses/1/pages/x">page</a>`, `href="https://example.com/a.pdf"`, `href="#top"`} {
+		`<a href="/courses/1/files/9">rooted</a>`, `<a href="/courses/1/assignments/4#part-2">lab</a>`,
+		`<a href="/courses/1/pages/x">page</a>`, `href="https://example.com/a.pdf"`, `href="#top"`} {
 		if !strings.Contains(got, want) {
 			t.Errorf("rendered lacks %s:\n%s", want, got)
 		}
 	}
-	if strings.Join(asked, " ") != "modules/week-1/syllabus.pdf unfiled/logo.png unfiled/logo.png courses/1/pages/x" {
+	if strings.Join(asked, " ") != "modules/week-1/syllabus.pdf unfiled/logo.png unfiled/logo.png modules/week-1/lab.assignment.md courses/1/pages/x" {
 		t.Errorf("asked about %q", asked)
 	}
-	for _, md := range []string{"[x](missing.pdf)", "[x](../../../outside.pdf)"} {
+	// Without ./, a path is from the root.
+	for _, md := range []string{"[x](syllabus.pdf)", "[x](missing.pdf)", "[x](../../../outside.pdf)"} {
 		if _, err := r.Fragment(md); err == nil {
 			t.Errorf("%s rendered without an error", md)
 		}
@@ -158,5 +162,9 @@ func TestLinksToRepositoryFiles(t *testing.T) {
 	// Without a linker, as for quizzes compiled on their own, links stay.
 	if got, err := newRenderer(t, nil).Fragment("[x](missing.pdf)"); err != nil || !strings.Contains(got, `href="missing.pdf"`) {
 		t.Errorf("Fragment = %q, %v", got, err)
+	}
+	// A nil linker keeps the one the renderer has.
+	if got, err := r.In("modules/week-1/img", nil).Fragment("![x](../syllabus.pdf)"); err != nil || !strings.Contains(got, `/files/9/preview`) {
+		t.Errorf("In(dir, nil): %q, %v", got, err)
 	}
 }

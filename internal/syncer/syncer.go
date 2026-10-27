@@ -85,12 +85,16 @@ type Syncer struct {
 	AllFiles bool
 
 	state      *State
-	stateDirty bool            // entries were dropped from state but not yet saved
-	noGit      bool            // no git repository, so nothing is ignored
-	refs       refIndex        // synced files with a Canvas object, for kind.Linker
-	linked     map[string]bool // plain files that rendered content links to
+	stateDirty bool              // entries were dropped from state but not yet saved
+	noGit      bool              // no git repository, so nothing is ignored
+	refs       refIndex          // synced files with a Canvas object, for kind.Linker
+	linked     map[string]bool   // plain files that rendered content links to
 	lfs        map[string]string // hashes of unchanged Git LFS files, see lfsHashes
-	pushing    bool            // links must resolve to uploaded files
+	pushing    bool              // record links that are placeholders
+	loading    string            // the file being rendered, for unresolved
+	// unresolved lists, by pushed file, the files it links to that had no
+	// Canvas object yet.
+	unresolved map[string][]string
 }
 
 // refIndex implements kind.Index.
@@ -126,14 +130,15 @@ func New(client *canvas.Client, courseID, root string, targets []kind.Target, ou
 		return nil, err
 	}
 	s := &Syncer{
-		Client:   client,
-		CourseID: courseID,
-		Root:     root,
-		Targets:  targets,
-		Out:      out,
-		state:    state,
-		refs:     refIndex{},
-		linked:   map[string]bool{},
+		Client:     client,
+		CourseID:   courseID,
+		Root:       root,
+		Targets:    targets,
+		Out:        out,
+		state:      state,
+		refs:       refIndex{},
+		linked:     map[string]bool{},
+		unresolved: map[string][]string{},
 	}
 	for _, t := range targets {
 		if l, ok := t.Kind.(kind.Linker); ok {
@@ -179,6 +184,19 @@ func (s *Syncer) scan(ctx context.Context, paths []string) ([]Item, error) {
 	})
 	if err != nil {
 		return nil, err
+	}
+	// Content links to other content by its Canvas ID and slug, so the
+	// index knows every tracked object before anything is rendered.
+	for i, t := range s.Targets {
+		byID := map[string]*kind.Remote{}
+		for j := range remotes[i] {
+			byID[remotes[i][j].ID] = &remotes[i][j]
+		}
+		for p, e := range s.state.Entries {
+			if r := byID[e.ID]; e.Kind == t.Kind.Spec().Key && r != nil {
+				s.refs[p] = ref(t.Kind, e.ID, r.Slug)
+			}
+		}
 	}
 	fresh := s.place(remotes)
 	var items []Item
@@ -439,39 +457,52 @@ func (s *Syncer) isAsset(p, name string) bool {
 		!slices.Contains([]string{".md", ".html", ".yml", ".yaml"}, path.Ext(name))
 }
 
-// fileLink resolves a link in rendered content to a plain file in the
-// repository (see kind.FileLinker). Before the file is uploaded the link
-// is a placeholder, which push replaces: push uploads files first and
-// renders content again before sending it.
-func (s *Syncer) fileLink(p string, image bool) (string, bool, error) {
-	assets := s.assets()
-	if assets == nil || !s.isAsset(p, path.Base(p)) {
-		return "", false, nil
-	}
+// link resolves a link in rendered content to a file of the repository,
+// a plain file or synced content (see kind.FileLinker), by the ID and
+// slug of its Canvas object. Before the object exists the link is a
+// placeholder; push records the content that rendered one and pushes it
+// again once the objects exist.
+func (s *Syncer) link(p string, image bool) (string, bool, error) {
 	if info, err := os.Stat(s.abs(p)); err != nil || !info.Mode().IsRegular() {
 		return "", false, nil
 	}
+	name := path.Base(p)
+	var spec kind.Spec
+	found := false
 	for _, t := range s.Targets {
-		if _, ok := t.Kind.Spec().Match(path.Base(p)); ok && !t.Kind.Spec().Assets {
+		if _, ok := t.Kind.Spec().Match(name); ok && !t.Kind.Spec().Assets {
+			spec, found = t.Kind.Spec(), true
+			break
+		}
+	}
+	pattern := spec.Link
+	if !found {
+		a := s.assets()
+		if a == nil || !s.isAsset(p, name) {
 			return "", false, nil
 		}
-	}
-	s.linked[p] = true
-	id := ""
-	if e := s.state.Entries[p]; e != nil && e.Kind == assets.Kind.Spec().Key {
-		id = e.ID
-	}
-	if id == "" {
-		if s.pushing {
-			return "", false, fmt.Errorf("links to %s, which is not uploaded yet; push it first", p)
+		spec, pattern = a.Kind.Spec(), "files/{id}"
+		if image {
+			pattern += "/preview"
 		}
-		id = "new"
+		s.linked[p] = true
 	}
-	u := "/courses/" + s.CourseID + "/files/" + id
-	if image {
-		u += "/preview"
+	if pattern == "" {
+		return "", false, nil
 	}
-	return u, true, nil
+	r, ok := s.refs[p]
+	if !ok {
+		if e := s.state.Entries[p]; e != nil && e.Kind == spec.Key {
+			r = kind.Ref{ID: e.ID}
+		}
+	}
+	if r.ID == "" || strings.Contains(pattern, "{slug}") && r.Slug == "" {
+		if s.pushing && s.loading != "" {
+			s.unresolved[s.loading] = append(s.unresolved[s.loading], p)
+		}
+		r = kind.Ref{ID: "new", Slug: "new"}
+	}
+	return "/courses/" + s.CourseID + "/" + strings.NewReplacer("{id}", r.ID, "{slug}", r.Slug).Replace(pattern), true, nil
 }
 
 // walk calls fn with the repository path and name of every file outside
@@ -562,7 +593,9 @@ func (s *Syncer) load(p string, k kind.Kind) ([]byte, error) {
 	if s.Render == nil {
 		return nil, errors.New("markdown rendering is not configured")
 	}
-	r := s.Render.In(dir(p), s.fileLink)
+	s.loading = p
+	defer func() { s.loading = "" }()
+	r := s.Render.In(dir(p), s.link)
 	if c, ok := k.(kind.Compiler); ok {
 		return c.Compile(data, r)
 	}
@@ -657,8 +690,30 @@ func (s *Syncer) Push(ctx context.Context, paths []string) error {
 			return err
 		}
 	}
-	_, err = s.pushItems(ctx, paths, items, false)
-	return err
+	clear(s.unresolved)
+	if _, err = s.pushItems(ctx, paths, items, false); err != nil || s.DryRun || len(s.unresolved) == 0 {
+		return err
+	}
+	// Content that linked to objects created after it: push it again,
+	// now that they exist.
+	again := make([]string, 0, len(s.unresolved))
+	for p := range s.unresolved {
+		again = append(again, p)
+	}
+	sort.Strings(again)
+	clear(s.unresolved)
+	if items, err = s.status(ctx, nil); err != nil {
+		return err
+	}
+	if _, err := s.pushItems(ctx, again, items, false); err != nil {
+		return err
+	}
+	for _, p := range again {
+		for _, target := range s.unresolved[p] {
+			s.warn("%s links to %s, which is not in Canvas; push it, then push again", p, target)
+		}
+	}
+	return nil
 }
 
 // pushItems pushes the items of plain files, or of everything else, and

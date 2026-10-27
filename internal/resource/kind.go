@@ -47,6 +47,7 @@ type Kind struct {
 	Collection string  // API collection under /api/v1/courses/:id
 	Suffix     string  // file names end in .<suffix>.html or .<suffix>.md
 	ModuleType string  // module item type that links to this kind
+	Link       string  // see kind.Spec.Link
 	Wrapper    string  // key wrapping request bodies; empty sends fields at the top level
 	IDField    string  // API field holding the stable numeric ID
 	BodyField  string  // API field holding the HTML body
@@ -75,6 +76,7 @@ var Page = Kind{
 	Collection:   "pages",
 	Suffix:       "page",
 	ModuleType:   "Page",
+	Link:         "pages/{slug}",
 	Wrapper:      "wiki_page",
 	IDField:      "page_id",
 	BodyField:    "body",
@@ -98,6 +100,7 @@ var Assignment = Kind{
 	Collection:   "assignments",
 	Suffix:       "assignment",
 	ModuleType:   "Assignment",
+	Link:         "assignments/{id}",
 	Wrapper:      "assignment",
 	IDField:      "id",
 	BodyField:    "description",
@@ -132,6 +135,7 @@ var Discussion = Kind{
 	Collection: "discussion_topics",
 	Suffix:     "discussion",
 	ModuleType: "Discussion",
+	Link:       "discussion_topics/{id}",
 	IDField:    "id",
 	BodyField:  "message",
 	Fields: []Field{
@@ -181,7 +185,7 @@ func attachAssignments(ctx context.Context, c *canvas.Client, course string, top
 }
 
 func (k Kind) Spec() kind.Spec {
-	return kind.Spec{Key: k.Key, Name: k.Name, Suffix: k.Suffix, Ext: ".html", Markdown: true, ModuleType: k.ModuleType}
+	return kind.Spec{Key: k.Key, Name: k.Name, Suffix: k.Suffix, Ext: ".html", Markdown: true, ModuleType: k.ModuleType, Link: k.Link}
 }
 
 func (k Kind) List(ctx context.Context, c *canvas.Client, course string) ([]kind.Remote, error) {

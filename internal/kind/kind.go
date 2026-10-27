@@ -45,6 +45,10 @@ type Spec struct {
 	// Authored files are written by hand, so pull overwrites them with
 	// Canvas's version only when forced.
 	Authored bool
+	// Link is the URL of an object within its course, with {id} or {slug}
+	// standing for the object's, for content that Markdown links to by
+	// path ("assignments/{id}"); empty when it cannot be linked to.
+	Link string
 	// Assets marks the kind of plain files (PDFs, images, slides): every
 	// file under the module and unfiled directories whose name no other
 	// kind matches. They are pushed, and pulled only on request.
@@ -187,8 +191,9 @@ type Renderer interface {
 	// path from the root, for content that includes other files.
 	ReadFile(path string) ([]byte, error)
 	// In returns a renderer for a file in dir ("" for the root), whose
-	// links to repository files, relative to dir or from the root with a
-	// leading slash, files resolves to their Canvas URLs.
+	// links to repository files (from the root, or relative to dir when
+	// they start with ./ or ../) files resolves to their Canvas URLs; a
+	// nil files keeps the renderer's own.
 	In(dir string, files FileLinker) Renderer
 }
 
@@ -212,9 +217,10 @@ type Located interface {
 	PushAt(ctx context.Context, c *canvas.Client, course, id, path string, data []byte) (Pushed, error)
 }
 
-// FileLinker resolves a link to a repository file, given by its path from
-// the root, to its Canvas URL (an image's preview URL when image is set).
-// ok is false when the path is not a file that canvas-sync uploads.
+// FileLinker resolves a link to a file of the repository, given by its
+// path from the root, to its Canvas URL: a plain file's (an image's
+// preview URL when image is set) or synced content's. ok is false when
+// the path is neither.
 type FileLinker func(path string, image bool) (url string, ok bool, err error)
 
 // Compiler is implemented by kinds whose Markdown sources compile to their

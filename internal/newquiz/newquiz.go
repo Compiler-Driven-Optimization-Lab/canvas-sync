@@ -77,7 +77,8 @@ func New() *Kind {
 }
 
 func (k *Kind) Spec() kind.Spec {
-	return kind.Spec{Key: "quizzes", Name: "quiz", Suffix: "quiz", Ext: ".yml", ModuleType: "Assignment"}
+	// A New Quiz is an assignment, which is where Canvas links to it.
+	return kind.Spec{Key: "quizzes", Name: "quiz", Suffix: "quiz", Ext: ".yml", ModuleType: "Assignment", Link: "assignments/{id}"}
 }
 
 func (k *Kind) List(ctx context.Context, c *canvas.Client, course string) ([]kind.Remote, error) {

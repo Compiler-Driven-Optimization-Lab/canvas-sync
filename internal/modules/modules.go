@@ -122,7 +122,7 @@ func (k *Kind) Link(idx kind.Index) {
 }
 
 func (k *Kind) Spec() kind.Spec {
-	return kind.Spec{Key: "modules", Name: "module", Suffix: "module", FileName: File, Ext: ".yml", Authored: true}
+	return kind.Spec{Key: "modules", Name: "module", Suffix: "module", FileName: File, Ext: ".yml", Authored: true, Link: "modules#module_{id}"}
 }
 
 func (k *Kind) List(ctx context.Context, c *canvas.Client, course string) ([]kind.Remote, error) {

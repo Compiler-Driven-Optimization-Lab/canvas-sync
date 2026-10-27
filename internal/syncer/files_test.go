@@ -18,8 +18,9 @@ import (
 
 func TestPlainFiles(t *testing.T) {
 	root := t.TempDir()
-	writeFile(t, root, "modules/week-1/module.yml", "name: Week 1\nitems:\n  - overview.page.md\n  - syllabus.pdf\n")
-	writeFile(t, root, "modules/week-1/overview.page.md", "---\ntitle: Overview\n---\nSee ![the diagram](img/diagram.png) and [the logo](/unfiled/logo.png).\n")
+	writeFile(t, root, "modules/week-1/module.yml", "name: Week 1\nitems:\n  - overview.page.md\n  - lab.assignment.md\n  - syllabus.pdf\n")
+	writeFile(t, root, "modules/week-1/overview.page.md", "---\ntitle: Overview\n---\nSee ![the diagram](./img/diagram.png), [the logo](/unfiled/logo.png) and [the lab](modules/week-1/lab.assignment.md).\n")
+	writeFile(t, root, "modules/week-1/lab.assignment.md", "---\ntitle: Lab\n---\nDo it.\n")
 	writeFile(t, root, "modules/week-1/syllabus.pdf", "%PDF-1.4\n")
 	writeFile(t, root, "modules/week-1/img/diagram.png", "png")
 	writeFile(t, root, "modules/week-1/unused.pdf", "%PDF-1.4\n")
@@ -28,7 +29,7 @@ func TestPlainFiles(t *testing.T) {
 	writeFile(t, root, "unfiled/logo.png", "png")
 	writeFile(t, root, "README.pdf", "not under modules/ or unfiled/")
 
-	targets := []kind.Target{{Kind: files.New()}, {Kind: resource.Page}, {Kind: modules.New()}}
+	targets := []kind.Target{{Kind: files.New()}, {Kind: resource.Page}, {Kind: resource.Assignment}, {Kind: modules.New()}}
 	r, err := render.New(root, render.Config{}, render.Course{BaseURL: "https://canvas.example.edu", ID: "1"})
 	if err != nil {
 		t.Fatal(err)
@@ -68,24 +69,32 @@ func TestPlainFiles(t *testing.T) {
 	}
 	s.state.Entries["modules/week-1/img/diagram.png"] = &Entry{Kind: "files", ID: "77"}
 	s.state.Entries["unfiled/logo.png"] = &Entry{Kind: "files", ID: "78"}
+	s.state.Entries["modules/week-1/lab.assignment.md"] = &Entry{Kind: "assignments", ID: "5"}
 	if page, err = s.load("modules/week-1/overview.page.md", resource.Page); err != nil {
 		t.Fatal(err)
 	}
-	if !strings.Contains(string(page), `src="/courses/1/files/77/preview"`) || !strings.Contains(string(page), `href="/courses/1/files/78"`) {
-		t.Errorf("page after upload:\n%s", page)
+	for _, want := range []string{`src="/courses/1/files/77/preview"`, `href="/courses/1/files/78"`, `href="/courses/1/assignments/5"`} {
+		if !strings.Contains(string(page), want) {
+			t.Errorf("page after upload lacks %s:\n%s", want, page)
+		}
 	}
+	// Pushed with a link to an object not yet in Canvas, a file is noted
+	// to be pushed again.
 	delete(s.state.Entries, "unfiled/logo.png")
 	s.pushing = true
-	if _, err := s.load("modules/week-1/overview.page.md", resource.Page); err == nil || !strings.Contains(err.Error(), "unfiled/logo.png, which is not uploaded yet") {
-		t.Errorf("push with a file not uploaded: %v", err)
+	if _, err := s.load("modules/week-1/overview.page.md", resource.Page); err != nil {
+		t.Fatal(err)
 	}
 	s.pushing = false
+	if got := fmt.Sprint(s.unresolved); got != "map[modules/week-1/overview.page.md:[unfiled/logo.png]]" {
+		t.Errorf("unresolved = %s", got)
+	}
 
 	// A Git LFS pointer is a problem, and a broken link is one too.
 	writeFile(t, root, "modules/week-1/syllabus.pdf", "version https://git-lfs.github.com/spec/v1\noid sha256:ab\nsize 9\n")
-	writeFile(t, root, "modules/week-1/overview.page.md", "---\ntitle: Overview\n---\n[gone](missing.pdf)\n")
+	writeFile(t, root, "modules/week-1/overview.page.md", "---\ntitle: Overview\n---\n[gone](./missing.pdf)\n")
 	problems := fmt.Sprint(s.Check())
-	if !strings.Contains(problems, "syllabus.pdf: is a Git LFS pointer") || !strings.Contains(problems, "missing.pdf is not a file canvas-sync uploads") {
+	if !strings.Contains(problems, "syllabus.pdf: is a Git LFS pointer") || !strings.Contains(problems, "missing.pdf is not a file or content that canvas-sync syncs") {
 		t.Errorf("problems: %s", problems)
 	}
 }
