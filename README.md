@@ -1,7 +1,7 @@
 # canvas-sync
 
-Keeps a Canvas course's pages, assignments, discussions, quizzes, modules
-and files in sync with a git repository, so a course is written, reviewed
+Keeps a Canvas course's pages, assignments, discussions, quizzes, modules,
+files and outcomes in sync with a git repository, so a course is written, reviewed
 and versioned like code and published from CI. Each course lives in its
 own repository with a `course.yml` at its root; this repository holds the
 tool, its CI templates, and an example course in `examples/cdol-infra/`.
@@ -39,7 +39,7 @@ check`, and push, or let CI publish what merges.
 
 - [The course repository](docs/course-repository.md): layout,
   `course.yml`, HTML and Markdown files, links, modules, files and their
-  access, assignment groups, ignored files.
+  access, assignment groups, outcomes, ignored files.
 - [Quizzes](docs/quizzes.md): New Quizzes, text quizzes and question
   files, and QTI export (`quiz qti`).
 - [Using canvas-sync](docs/commands.md): the workflow, syncing, `mv`,

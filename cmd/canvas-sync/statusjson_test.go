@@ -52,9 +52,18 @@ func TestStatusJSONFollowsSchema(t *testing.T) {
 	if !slices.Equal(schema.Defs.Change.Enum, slugs) || !slices.Equal(schema.Properties.Counts.Required, slugs) {
 		t.Errorf("schema changes %v and counts %v, want %v", schema.Defs.Change.Enum, schema.Properties.Counts.Required, slugs)
 	}
+	// Every kind, with the outcomes file, which a course's outcomes: adds.
+	cfgWithOutcomes, err := course.Parse([]byte("canvas:\n  base_url: https://canvas.example.edu\n  course_id: \"7\"\noutcomes: outcomes.csv\n"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	targets, err := cfgWithOutcomes.Targets()
+	if err != nil {
+		t.Fatal(err)
+	}
 	var kinds []string
-	for _, k := range course.Kinds() {
-		kinds = append(kinds, k.Spec().Key)
+	for _, tg := range targets {
+		kinds = append(kinds, tg.Kind.Spec().Key)
 	}
 	if !slices.Equal(schema.Defs.Item.Properties.Kind.Enum, kinds) {
 		t.Errorf("schema kinds %v, want %v", schema.Defs.Item.Properties.Kind.Enum, kinds)

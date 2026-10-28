@@ -65,6 +65,8 @@ grading:                       # optional; see "Assignment groups"
       weight: 40
       drop_lowest: 1
 
+outcomes: outcomes.csv         # optional; see "Outcomes"
+
 vars:                          # optional; see "Markdown pages"
   instructor: Ayrton Chilibeck
   term_end: 2026-12-10T23:59:00-07:00
@@ -321,6 +323,59 @@ groups that are not listed, unless they still hold assignments (Canvas
 would delete those too). Without `grading:`, groups are left as they are in
 Canvas and `group:` may name any of them. `init` writes
 the course's current groups.
+
+## Outcomes
+
+A course's learning outcomes live in one CSV file, named by `course.yml`'s
+`outcomes:`, in the format Canvas itself imports and exports outcomes in:
+
+```csv
+vendor_guid,object_type,title,description,display_name,calculation_method,calculation_int,mastery_points,parent_guids,workflow_state,ratings,,,,,
+caches,group,Caches,,,,,,,,,,,,,
+co1,outcome,Explain cache behaviour,<p>Explain hits and misses.</p>,CO1,decaying_average,65,3,caches,,4,Exceeds,3,Meets,0,Does not meet
+```
+
+Each row is an outcome or a group, named by a `vendor_guid` that must not
+change: push imports the file with Canvas's outcomes import, which updates
+outcomes in place by it. `parent_guids` names the groups an outcome or group
+is in (defined on earlier rows); `ratings` are points and description pairs,
+highest first. `check` reports what Canvas's import would reject, by line.
+Removing a row deletes nothing; set its `workflow_state` to `deleted`. Pull
+writes the course's outcomes as the file (`pull outcomes.csv` to start one
+from an existing course); outcomes made in Canvas without a `vendor_guid`
+get Canvas's own, `canvas_outcome:123`.
+
+Content refers to outcomes by `vendor_guid`:
+
+- `[CO1](outcome:co1)` in Markdown links to the outcome's page in Canvas,
+  and `[](outcome:co1)` gets its name as the text: "CO1: Explain cache
+  behaviour".
+- Layouts and header templates have `{{ (outcome "co1").Title }}`
+  (`.DisplayName`, `.Description`, `.Group`, `.URL`) and
+  `{{ range outcomes }}...{{ end }}`, every outcome of the file in order, for
+  a syllabus's list of outcomes.
+- An assignment's `outcomes: co1, co2` header, or a quiz's `outcomes: [co1,
+  co2]` in its front matter (or YAML), aligns it with those outcomes. Canvas
+  aligns whole assignments through rubrics, so push gives it a rubric of
+  canvas-sync's own, titled `Outcomes: <title>`, with a criterion per
+  outcome; it is not used for grading, so the points stay as they are. Push
+  updates the rubric in place, keeping assessments made with it, and
+  deletes it when the header goes; pull reads the header back from it. An
+  assignment with a rubric of someone else's cannot have an `outcomes:`
+  header.
+
+Single quiz questions can only be aligned in New Quizzes, whose alignments
+the API cannot make, but canvas-sync's pushes keep them: a question keeps
+its alignment when its text changes. `canvas-sync outcomes` reports what
+each outcome is aligned with, questions included:
+
+```
+CO1  Explain cache behaviour
+    modules/week-1/caches.quiz.md, the whole quiz (rubric)
+    modules/week-1/caches.quiz.md, question 3 (Write-back)
+CO2  Design a memory hierarchy
+    not aligned
+```
 
 ## Ignored files
 

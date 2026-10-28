@@ -45,6 +45,7 @@ canvas-sync push --dry-run             # preview
 canvas-sync push
 canvas-sync push --prune               # also delete what was deleted locally
 canvas-sync dupes                      # find copies left by course imports
+canvas-sync outcomes                   # what each outcome is aligned with
 canvas-sync -C ../other-course push unfiled/home.page.md  # paths may be relative to -C
 ```
 

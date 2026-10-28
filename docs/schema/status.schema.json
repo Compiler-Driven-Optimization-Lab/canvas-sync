@@ -125,6 +125,7 @@
           "description": "The content type, as course.yml's content: names it.",
           "enum": [
             "files",
+            "outcomes",
             "pages",
             "assignments",
             "discussions",

@@ -34,6 +34,17 @@ alignment to New Quizzes, tested against the sandbox course (18550) on
   items in place, keeping their entry IDs. Aligning does not change the
   quiz's items, so status does not report it.
 
+- **Rubric API quirk.** `skip_updating_points_possible` must be sent as
+  the string `"true"`: the rubrics controller matches it against a
+  pattern, and a JSON boolean makes Canvas answer HTTP 500.
+
+canvas-sync now builds on these findings (2026-10-28): `outcomes:` in
+course.yml syncs the CSV through the import API, `outcome:guid` links and
+the `outcome`/`outcomes` template functions refer to outcomes, the
+`outcomes:` header aligns assignments and quizzes through a rubric titled
+`Outcomes: <title>`, and `canvas-sync outcomes` reports alignments,
+questions included, from GraphQL.
+
 Sandbox test objects left in place: outcomes CO1 to CO3 (2729 to 2731,
 `vendor_guid` e2e-co1 to e2e-co3) in the group "e2e course outcomes"
-(24502, `e2e-group`), CO2 aligned to that question.
+(24502, `e2e-group`), plus CO4 (2732); CO2 aligned to that question.
