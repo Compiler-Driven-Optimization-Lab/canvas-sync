@@ -118,7 +118,7 @@ Commands that talk to Canvas read an API access token from CANVAS_TOKEN
 		c.GroupID = "sync"
 		root.AddCommand(c)
 	}
-	for _, c := range []*cobra.Command{a.checkCmd(), a.newCmd(), a.mvCmd(), a.urlCmd(), a.quizCmd(), a.submissionsCmd(), a.dupesCmd()} {
+	for _, c := range []*cobra.Command{a.checkCmd(), a.newCmd(), a.mvCmd(), a.urlCmd(), a.quizCmd(), a.outcomesCmd(), a.submissionsCmd(), a.dupesCmd()} {
 		c.GroupID = "tools"
 		root.AddCommand(c)
 	}
