@@ -205,7 +205,11 @@ func (c *Config) Targets() ([]kind.Target, error) {
 
 // Renderer builds the Markdown renderer for the course rooted at root.
 func (c *Config) Renderer(root string) (*render.Renderer, error) {
-	return render.New(root, c.Render, render.Course{BaseURL: c.Canvas.BaseURL, ID: c.Canvas.CourseID, Vars: c.Vars})
+	course := render.Course{BaseURL: c.Canvas.BaseURL, ID: c.Canvas.CourseID, Vars: c.Vars}
+	if c.Outcomes != "" {
+		course.Outcomes = c.OutcomesIndex(root)
+	}
+	return render.New(root, c.Render, course)
 }
 
 // ParseURL extracts the Canvas base URL and course ID from any URL inside a

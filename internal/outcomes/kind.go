@@ -202,6 +202,20 @@ func (x *Index) ID(ctx context.Context, c *canvas.Client, course, guid string) (
 	return id, ok, nil
 }
 
+// Lookup returns an outcome's Canvas ID from what Rows already loaded,
+// without asking Canvas; loaded is false when nothing was loaded.
+func (x *Index) Lookup(guid string) (id string, loaded bool) {
+	if x == nil {
+		return "", false
+	}
+	x.mu.Lock()
+	defer x.mu.Unlock()
+	if !x.loaded {
+		return "", false
+	}
+	return x.ids[guid], true
+}
+
 // GUID returns the vendor_guid of the outcome with a Canvas ID, after
 // Rows has loaded them.
 func (x *Index) GUID(id string) string {

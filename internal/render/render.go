@@ -27,6 +27,7 @@ import (
 	"golang.org/x/net/html/atom"
 
 	"cdol-infra-canvas/internal/kind"
+	"cdol-infra-canvas/internal/outcomes"
 	"cdol-infra-canvas/internal/resource"
 )
 
@@ -47,6 +48,9 @@ type Config struct {
 type Course struct {
 	BaseURL, ID string
 	Vars        map[string]any // the vars section of course.yml
+	// Outcomes is the course's outcomes, for outcome:guid links and the
+	// outcome and outcomes template functions; nil without an outcomes file.
+	Outcomes *outcomes.Index
 }
 
 // URL is the course's address, e.g. https://canvas.example.edu/courses/1.
@@ -228,7 +232,7 @@ func (r *Renderer) execute(key, text string, page Page) (string, error) {
 }
 
 func (r *Renderer) funcs() template.FuncMap {
-	return template.FuncMap{"file": r.file, "page": r.page}
+	return template.FuncMap{"file": r.file, "page": r.page, "outcome": r.outcome, "outcomes": r.outcomesList}
 }
 
 func (r *Renderer) decorate(fragment string, styled bool) (string, error) {
@@ -266,6 +270,14 @@ func (r *Renderer) decorateElement(n *html.Node, styled bool) error {
 		a := &n.Attr[i]
 		switch a.Key {
 		case "href", "src":
+			if guid, ok := strings.CutPrefix(a.Val, "outcome:"); ok {
+				v, err := r.outcomeLink(n, guid)
+				if err != nil {
+					return err
+				}
+				a.Val = v
+				continue
+			}
 			v, err := r.resolve(a.Val, n.Data == "img")
 			if err != nil {
 				return err
