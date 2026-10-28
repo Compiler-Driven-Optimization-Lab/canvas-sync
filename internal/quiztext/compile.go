@@ -16,6 +16,7 @@ import (
 
 	"cdol-infra-canvas/internal/kind"
 	"cdol-infra-canvas/internal/newquiz"
+	"cdol-infra-canvas/internal/outcomes"
 )
 
 // Compile reads a text quiz and writes the New Quizzes file it stands for.
@@ -31,7 +32,7 @@ func Compile(src []byte, r kind.Renderer) ([]byte, error) {
 	return newquiz.Render(f)
 }
 
-var frontKeys = []string{"title", "published", "points_possible", "grading_type", "group", "due_at", "unlock_at", "lock_at", "instructions", "quiz_settings"}
+var frontKeys = []string{"title", "published", "points_possible", "grading_type", "group", "outcomes", "due_at", "unlock_at", "lock_at", "instructions", "quiz_settings"}
 
 // Build compiles a parsed quiz. Its items have no IDs; when pushing, newquiz
 // matches them to the quiz's items in Canvas.
@@ -94,6 +95,17 @@ func Build(q *Quiz, r kind.Renderer) (newquiz.File, error) {
 	}
 	if s, ok := q.Front["quiz_settings"].(map[string]any); ok {
 		f.Settings = s
+	}
+	switch v := q.Front["outcomes"].(type) {
+	case nil:
+	case string:
+		f.Outcomes = outcomes.ParseList(v)
+	case []any:
+		for _, g := range v {
+			f.Outcomes = append(f.Outcomes, fmt.Sprint(g))
+		}
+	default:
+		return f, errors.New("front matter: outcomes is a list of outcomes' vendor_guids")
 	}
 	applyOptions(&f, q.Options)
 

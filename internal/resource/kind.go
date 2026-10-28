@@ -3,6 +3,7 @@ package resource
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"math"
 	"net/url"
@@ -14,6 +15,7 @@ import (
 	"cdol-infra-canvas/internal/canvas"
 	"cdol-infra-canvas/internal/grading"
 	"cdol-infra-canvas/internal/kind"
+	"cdol-infra-canvas/internal/outcomes"
 )
 
 type FieldType int
@@ -22,8 +24,9 @@ const (
 	String FieldType = iota
 	Bool
 	Number
-	List  // comma-separated in the header, a JSON array in the API
-	Group // an assignment group's name in the header, its ID in the API
+	List     // comma-separated in the header, a JSON array in the API
+	Group    // an assignment group's name in the header, its ID in the API
+	Outcomes // outcomes' vendor_guids, aligned with a rubric (see outcomes.Index.Align)
 )
 
 // groupName is a Group field's value before it is resolved to an ID.
@@ -72,6 +75,9 @@ type Kind struct {
 
 	// Groups resolves Group fields; course.Config shares one between kinds.
 	Groups *grading.Groups
+	// Outcomes resolves Outcomes fields; nil when the course has no
+	// outcomes file.
+	Outcomes *outcomes.Index
 }
 
 var Page = Kind{
@@ -120,6 +126,7 @@ var Assignment = Kind{
 		{"due_at", "due_at", String},
 		{"unlock_at", "unlock_at", String},
 		{"lock_at", "lock_at", String},
+		{"outcomes", "", Outcomes},
 	},
 	Include: func(obj map[string]any) bool {
 		if quiz, _ := obj["is_quiz_lti_assignment"].(bool); quiz {
@@ -291,6 +298,11 @@ func (k Kind) Fetch(ctx context.Context, c *canvas.Client, course, id string) ([
 	if err := k.expand(ctx, c, course, obj); err != nil {
 		return nil, err
 	}
+	if _, ok := k.outcomesField(); ok && k.Outcomes != nil {
+		if _, err := k.Outcomes.Rows(ctx, c, course); err != nil {
+			return nil, err
+		}
+	}
 	return k.FromRemote(obj).Render(), nil
 }
 
@@ -315,10 +327,42 @@ func (k Kind) Push(ctx context.Context, c *canvas.Client, course, id string, dat
 	if err != nil {
 		return kind.Pushed{}, err
 	}
+	if aligned, err := k.align(ctx, c, course, k.ID(obj), doc); err != nil {
+		return kind.Pushed{Remote: kind.Remote{ID: k.ID(obj)}}, err
+	} else if aligned {
+		// The rubric is part of the object's version.
+		if obj, err = c.Get(ctx, k.path(course, k.ID(obj))); err != nil {
+			return kind.Pushed{Remote: kind.Remote{ID: k.ID(obj)}}, err
+		}
+	}
 	if err := k.expand(ctx, c, course, obj); err != nil {
 		return kind.Pushed{}, err
 	}
 	return kind.Pushed{Remote: k.remote(obj), Warnings: k.verify(doc, obj)}, nil
+}
+
+// align makes the object's outcomes rubric match its outcomes header, for
+// kinds with an Outcomes field in a course with an outcomes file, and
+// reports whether it did.
+func (k Kind) align(ctx context.Context, c *canvas.Client, course, id string, doc Doc) (bool, error) {
+	f, ok := k.outcomesField()
+	if !ok || k.Outcomes == nil {
+		return false, nil
+	}
+	v, _ := doc.Get(f.Key)
+	if err := k.Outcomes.Align(ctx, c, course, id, outcomes.ParseList(v)); err != nil {
+		return false, fmt.Errorf("outcomes: %w", err)
+	}
+	return true, nil
+}
+
+func (k Kind) outcomesField() (Field, bool) {
+	for _, f := range k.Fields {
+		if f.Type == Outcomes {
+			return f, true
+		}
+	}
+	return Field{}, false
 }
 
 // verify compares the header values sent with what Canvas reports. Canvas
@@ -332,7 +376,7 @@ func (k Kind) verify(sent Doc, obj map[string]any) []string {
 	var warnings []string
 	for _, f := range k.Fields {
 		want, ok := values[f.Key]
-		if !ok {
+		if !ok || f.Type == Outcomes {
 			continue
 		}
 		got, _ := decode(getPath(obj, f.API))
@@ -378,9 +422,19 @@ func (k Kind) Check(data []byte) (string, error) {
 		return "", err
 	}
 	for _, f := range k.Fields {
-		if v, ok := doc.Get(f.Key); ok && f.Type == Group && v != "" {
+		v, ok := doc.Get(f.Key)
+		switch {
+		case !ok || v == "":
+		case f.Type == Group:
 			if err := k.Groups.Known(v); err != nil {
 				return "", err
+			}
+		case f.Type == Outcomes:
+			if k.Outcomes == nil {
+				return "", errors.New("outcomes: course.yml names no outcomes file (outcomes: outcomes.csv)")
+			}
+			if err := k.Outcomes.Check(outcomes.ParseList(v)); err != nil {
+				return "", fmt.Errorf("outcomes: %w", err)
 			}
 		}
 	}
@@ -417,6 +471,9 @@ func (k Kind) Payload(d Doc) (map[string]any, error) {
 		if err != nil {
 			return nil, err
 		}
+		if f.Type == Outcomes {
+			continue // a rubric, not a field of the object
+		}
 		setPath(obj, f.API, v)
 	}
 	if t, _ := obj[k.Fields[0].API].(string); t == "" {
@@ -432,6 +489,12 @@ func (k Kind) Payload(d Doc) (map[string]any, error) {
 func (k Kind) FromRemote(obj map[string]any) Doc {
 	var d Doc
 	for _, f := range k.Fields {
+		if f.Type == Outcomes {
+			if guids := k.Outcomes.Aligned(obj); len(guids) > 0 {
+				d.Meta = append(d.Meta, KV{f.Key, strings.Join(guids, ", ")})
+			}
+			continue
+		}
 		if v, ok := decode(getPath(obj, f.API)); ok {
 			d.Meta = append(d.Meta, KV{f.Key, v})
 		}

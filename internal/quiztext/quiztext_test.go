@@ -692,3 +692,19 @@ func TestIncludedQuestionLinks(t *testing.T) {
 		t.Errorf("resolved %v", asked)
 	}
 }
+
+func TestOutcomesFrontMatter(t *testing.T) {
+	for front, want := range map[string]string{
+		"outcomes: [co1, co2]": "[co1 co2]",
+		"outcomes: co1, co2":   "[co1 co2]",
+	} {
+		f := build(t, "---\ntitle: Q\n"+front+"\n---\n1.  Why?\n____\n")
+		if fmt.Sprint(f.Outcomes) != want {
+			t.Errorf("%s: outcomes %v", front, f.Outcomes)
+		}
+		text, err := Convert(f)
+		if err != nil || !strings.Contains(string(text), "outcomes:\n    - co1\n    - co2\n") {
+			t.Errorf("converted:\n%s", text)
+		}
+	}
+}

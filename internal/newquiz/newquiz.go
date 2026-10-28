@@ -30,21 +30,25 @@ import (
 	"cdol-infra-canvas/internal/canvas"
 	"cdol-infra-canvas/internal/grading"
 	"cdol-infra-canvas/internal/kind"
+	"cdol-infra-canvas/internal/outcomes"
 )
 
 // File is the local form of a quiz.
 type File struct {
-	Title          string         `yaml:"title"`
-	Published      bool           `yaml:"published"`
-	PointsPossible float64        `yaml:"points_possible"`
-	GradingType    string         `yaml:"grading_type,omitempty"`
-	Group          string         `yaml:"group,omitempty"` // assignment group name
-	DueAt          string         `yaml:"due_at,omitempty"`
-	UnlockAt       string         `yaml:"unlock_at,omitempty"`
-	LockAt         string         `yaml:"lock_at,omitempty"`
-	Settings       map[string]any `yaml:"quiz_settings,omitempty"`
-	Instructions   string         `yaml:"instructions"`
-	Items          []Item         `yaml:"items"`
+	Title          string  `yaml:"title"`
+	Published      bool    `yaml:"published"`
+	PointsPossible float64 `yaml:"points_possible"`
+	GradingType    string  `yaml:"grading_type,omitempty"`
+	Group          string  `yaml:"group,omitempty"` // assignment group name
+	// Outcomes are the outcomes the quiz is aligned with, by vendor_guid,
+	// through a rubric (see outcomes.Index.Align).
+	Outcomes     []string       `yaml:"outcomes,omitempty"`
+	DueAt        string         `yaml:"due_at,omitempty"`
+	UnlockAt     string         `yaml:"unlock_at,omitempty"`
+	LockAt       string         `yaml:"lock_at,omitempty"`
+	Settings     map[string]any `yaml:"quiz_settings,omitempty"`
+	Instructions string         `yaml:"instructions"`
+	Items        []Item         `yaml:"items"`
 }
 
 // Item is one quiz entry. EntryType is "Item" (a question), "Stimulus" (a
@@ -67,6 +71,8 @@ type Kind struct {
 	// Groups resolves assignment group names; course.Config shares one
 	// between kinds.
 	Groups *grading.Groups
+	// Outcomes resolves outcomes; nil when the course has no outcomes file.
+	Outcomes *outcomes.Index
 
 	mu    sync.Mutex
 	cache map[string][]byte
@@ -121,6 +127,17 @@ func (k *Kind) load(ctx context.Context, c *canvas.Client, course string, q canv
 		return kind.Remote{}, nil, err
 	}
 	f := fromRemote(q, items)
+	if k.Outcomes != nil {
+		// The quiz's outcomes are its assignment's rubric.
+		if _, err := k.Outcomes.Rows(ctx, c, course); err != nil {
+			return kind.Remote{}, nil, err
+		}
+		a, err := c.Get(ctx, "/api/v1/courses/"+url.PathEscape(course)+"/assignments/"+url.PathEscape(id))
+		if err != nil {
+			return kind.Remote{}, nil, err
+		}
+		f.Outcomes = k.Outcomes.Aligned(a)
+	}
 	if f.Group != "" {
 		if f.Group, err = k.groups().Name(ctx, c, course, f.Group); err != nil {
 			return kind.Remote{}, nil, err
@@ -176,6 +193,12 @@ func (k *Kind) Push(ctx context.Context, c *canvas.Client, course, id string, da
 		}
 		if q, err = c.Get(ctx, quizPath(course, id)); err != nil {
 			return kind.Pushed{}, err
+		}
+	}
+
+	if k.Outcomes != nil {
+		if err := k.Outcomes.Align(ctx, c, course, id, f.Outcomes); err != nil {
+			return kind.Pushed{Remote: kind.Remote{ID: id}, Warnings: warnings}, fmt.Errorf("outcomes: %w", err)
 		}
 	}
 
@@ -531,6 +554,14 @@ func (k *Kind) Check(data []byte) (string, error) {
 	if f.Group != "" {
 		if err := k.Groups.Known(f.Group); err != nil {
 			return "", err
+		}
+	}
+	if len(f.Outcomes) > 0 {
+		if k.Outcomes == nil {
+			return "", errors.New("outcomes: course.yml names no outcomes file (outcomes: outcomes.csv)")
+		}
+		if err := k.Outcomes.Check(f.Outcomes); err != nil {
+			return "", fmt.Errorf("outcomes: %w", err)
 		}
 	}
 	return f.Title, nil

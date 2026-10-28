@@ -159,12 +159,16 @@ func (c *Config) Targets() ([]kind.Target, error) {
 		if len(c.Content) > 0 && !ok {
 			continue
 		}
+		var index *outcomes.Index
+		if c.Outcomes != "" {
+			index = c.OutcomesIndex("")
+		}
 		switch gk := k.(type) {
 		case resource.Kind:
-			gk.Groups = c.Groups()
+			gk.Groups, gk.Outcomes = c.Groups(), index
 			k = gk
 		case quiztext.Kind:
-			gk.Kind.Groups = c.Groups()
+			gk.Kind.Groups, gk.Kind.Outcomes = c.Groups(), index
 		}
 		t := kind.Target{Kind: k}
 		switch content.Mode {

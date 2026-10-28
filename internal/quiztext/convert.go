@@ -24,6 +24,9 @@ func Convert(f newquiz.File) ([]byte, error) {
 			front[k] = v
 		}
 	}
+	if len(f.Outcomes) > 0 {
+		front["outcomes"] = f.Outcomes
+	}
 	fm, err := yaml.Marshal(front)
 	if err != nil {
 		return nil, err
