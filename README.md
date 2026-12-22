@@ -44,7 +44,7 @@ check`, and push, or let CI publish what merges.
   files, and QTI export (`quiz qti`).
 - [Using canvas-sync](docs/commands.md): the workflow, syncing, `mv`,
   `status --json` and its [schema](docs/schema/status.schema.json),
-  submissions, duplicates.
+  downloading submissions, uploading grades, duplicates.
 - [Running in CI](docs/ci.md): the GitLab component and GitHub action.
 - [Developing canvas-sync](docs/development.md): tests, releases, new
   content types.

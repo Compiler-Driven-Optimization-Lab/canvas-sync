@@ -119,6 +119,49 @@ only what is new. Quiz responses are not files; their scores are in the
 CSV. canvas-sync warns when the output directory is in a git repository
 that does not ignore it.
 
+Each assignment's folder also gets a `marks.csv` (`user_id, name, score,
+comment`) to fill in while marking. Unlike `submissions.csv` it is never
+rewritten: downloading again only adds rows for students it lacks.
+
+## Grades
+
+```sh
+canvas-sync grades ~/grading/lab-1-814923/marks.csv --dry-run
+canvas-sync grades ~/grading/lab-1-814923/marks.csv
+canvas-sync grades gradebook.csv --column "Lab 1"
+```
+
+Uploads grades from a CSV file. The file is compared with Canvas first and
+only the cells that differ are uploaded, so running it again changes
+nothing, and `--dry-run` lists what would change. Blank cells are skipped;
+a blank never clears a grade. The file is one of:
+
+- A marks file: `user_id` and `score` columns, optionally `name` and
+  `comment`, for one assignment. For a `marks.csv` in a folder that
+  `submissions` made, the assignment is the folder's; elsewhere name it with
+  `--assignment` (a synced file or an assignment ID). A comment is added to
+  the student's submission unless it is already there.
+- Canvas's gradebook export (Grades > Export): the `ID` column is the
+  student and each `Name (ID)` column an assignment. Every assignment
+  column is compared unless `--column` chooses some, by header, name or
+  assignment ID. The posting-policy and points-possible rows and the
+  read-only columns are ignored.
+
+A score is a number, a grade in the assignment's scheme (`B+`), or `EX` to
+excuse the student. Canvas applies the assignment's late policy to the
+score entered, and canvas-sync says so beside such a change. Grades for an
+assignment set to post manually stay hidden until posted in Canvas.
+
+## Grading outside the course repository
+
+`submissions` and `grades` need only the course, so they take
+`--course <URL>` in place of a `course.yml`, with assignments given by ID:
+
+```sh
+canvas-sync submissions 814923 -o . --course https://canvas.example.edu/courses/123
+canvas-sync grades lab-1-814923/marks.csv --course https://canvas.example.edu/courses/123
+```
+
 ## Cleaning up duplicates
 
 Importing a course into one that already has the same content creates a

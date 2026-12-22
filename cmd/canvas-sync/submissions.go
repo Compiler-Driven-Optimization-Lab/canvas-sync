@@ -16,7 +16,7 @@ import (
 )
 
 func (a *app) submissionsCmd() *cobra.Command {
-	var out string
+	var out, courseURL string
 	var all, attempts bool
 	cmd := &cobra.Command{
 		Use:   "submissions (<assignment>... | --all) --output <dir>",
@@ -24,7 +24,9 @@ func (a *app) submissionsCmd() *cobra.Command {
 		Long: `Download the submissions to assignments into a directory: a folder per
 assignment holding a folder per student, with their uploaded files, text
 entries and links, and a submissions.csv index with each student's
-attempt, submission time, lateness and score.
+attempt, submission time, lateness and score. Each assignment's folder
+also gets a marks.csv, a row per student with score and comment columns to
+fill in and upload with the grades command.
 
 An assignment is a synced file (an assignment, a graded discussion or a
 New Quiz) or a Canvas assignment ID, such as a classic quiz's. Files
@@ -35,7 +37,8 @@ Submissions are students' data: keep them out of the course repository,
 or make sure git ignores the directory.`,
 		Example: `  canvas-sync submissions modules/week-1/lab-1.assignment.md -o ~/grading
   canvas-sync submissions 814923 814924 -o ~/grading --attempts
-  canvas-sync submissions --all -o ~/grading`,
+  canvas-sync submissions --all -o ~/grading
+  canvas-sync submissions 814923 -o . --course https://canvas.example.edu/courses/123`,
 		RunE: func(cmd *cobra.Command, args []string) error {
 			if out == "" {
 				return usagef("--output is required")
@@ -43,15 +46,10 @@ or make sure git ignores the directory.`,
 			if all == (len(args) > 0) {
 				return usagef("give assignments or --all, not both or neither")
 			}
-			cfg, err := a.config()
+			c, course, err := a.remote(courseURL)
 			if err != nil {
 				return err
 			}
-			c, err := a.client(cfg)
-			if err != nil {
-				return err
-			}
-			course := cfg.Canvas.CourseID
 			var ids []string
 			if all {
 				list, err := c.List(cmd.Context(), "/api/v1/courses/"+url.PathEscape(course)+"/assignments")
@@ -83,6 +81,7 @@ or make sure git ignores the directory.`,
 	cmd.Flags().StringVarP(&out, "output", "o", "", "`directory` to download into (required)")
 	cmd.Flags().BoolVar(&all, "all", false, "download every assignment in the course")
 	cmd.Flags().BoolVar(&attempts, "attempts", false, "keep every attempt, in attempt-N folders")
+	courseFlag(cmd, &courseURL)
 	return cmd
 }
 
