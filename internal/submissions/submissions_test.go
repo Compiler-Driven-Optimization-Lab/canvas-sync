@@ -71,6 +71,22 @@ func TestDownload(t *testing.T) {
 		t.Errorf("csv = %v", rows)
 	}
 
+	// The marks file lists the students who can be named, and keeps what
+	// the grader writes in it when submissions are downloaded again.
+	marks := filepath.Join(sum.Dir, MarksFile)
+	if data, _ := os.ReadFile(marks); string(data) != "user_id,name,score,comment\n10,\"Lovelace, Ada\",,\n11,\"Turing, Alan\",,\n" {
+		t.Errorf("marks.csv = %q", data)
+	}
+	const filled = "user_id,name,score,comment\n10,\"Lovelace, Ada\",9,Good" // Turing's row deleted, no final newline
+	if err := os.WriteFile(marks, []byte(filled), 0o644); err != nil {
+		t.Fatal(err)
+	}
+	defer func() {
+		if data, _ := os.ReadFile(marks); string(data) != filled+"\n11,\"Turing, Alan\",,\n" {
+			t.Errorf("marks.csv after downloading again = %q", data)
+		}
+	}()
+
 	// Running again downloads nothing new.
 	sum, err = Download(context.Background(), c, "1", "5", Options{Dir: dir}, io.Discard)
 	if err != nil || sum.Files != 0 || downloads.Load() != 2 {

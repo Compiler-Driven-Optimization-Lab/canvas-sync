@@ -32,6 +32,7 @@ type Summary struct {
 //
 //	<assignment>-<id>/
 //	  submissions.csv              one row per student
+//	  marks.csv                    scores and comments to fill in (see MarksFile)
 //	  <student>-<user id>/         or anonymous-<id> when grading is anonymous
 //	    <uploaded files>
 //	    submission.html            a text entry
@@ -65,9 +66,13 @@ func Download(ctx context.Context, c *canvas.Client, course, assignmentID string
 	w := csv.NewWriter(index)
 	w.Write([]string{"user_id", "name", "sortable_name", "attempt", "submitted_at", "late", "missing", "workflow_state", "score", "grade", "files", "folder"})
 
+	var students [][2]string // user ID and name, for the marks file
 	for _, s := range subs {
 		user, _ := s["user"].(map[string]any)
 		folder := studentFolder(s, user)
+		if user != nil && user["id"] != nil {
+			students = append(students, [2]string{str(user["id"]), str(user["sortable_name"])})
+		}
 		submitted := s["submitted_at"] != nil
 		row := []string{
 			str(s["user_id"]), str(user["name"]), str(user["sortable_name"]), str(s["attempt"]),
@@ -110,7 +115,63 @@ func Download(ctx context.Context, c *canvas.Client, course, assignmentID string
 		fmt.Fprintf(log, "%s/%s\n", filepath.Base(sum.Dir), folder)
 	}
 	w.Flush()
-	return sum, w.Error()
+	if err := w.Error(); err != nil {
+		return sum, err
+	}
+	return sum, writeMarks(filepath.Join(sum.Dir, MarksFile), students)
+}
+
+// MarksFile is the file in an assignment's folder that the grader fills
+// in: user_id, name, score, comment. Unlike submissions.csv it is never
+// rewritten; downloading again only adds rows for students it lacks.
+const MarksFile = "marks.csv"
+
+func writeMarks(path string, students [][2]string) error {
+	have := map[string]bool{}
+	f, err := os.OpenFile(path, os.O_RDWR|os.O_CREATE, 0o644)
+	if err != nil {
+		return err
+	}
+	defer f.Close()
+	r := csv.NewReader(f)
+	r.FieldsPerRecord = -1
+	rows, err := r.ReadAll()
+	if err != nil {
+		return fmt.Errorf("%s: %w", path, err)
+	}
+	w := csv.NewWriter(f) // f is at its end
+	width := 4
+	if len(rows) == 0 {
+		w.Write([]string{"user_id", "name", "score", "comment"})
+	} else {
+		// Keep whatever columns the grader has added after the first two.
+		width = len(rows[0])
+		if width < 2 || strings.TrimSpace(strings.TrimPrefix(rows[0][0], "\ufeff")) != "user_id" {
+			return nil // no longer the file written here; leave it alone
+		}
+		for _, row := range rows[1:] {
+			if len(row) > 0 {
+				have[strings.TrimSpace(row[0])] = true
+			}
+		}
+		if fi, err := f.Stat(); err == nil && fi.Size() > 0 {
+			last := make([]byte, 1)
+			if _, err := f.ReadAt(last, fi.Size()-1); err == nil && last[0] != '\n' {
+				if _, err := f.WriteString("\n"); err != nil {
+					return err
+				}
+			}
+		}
+	}
+	for _, s := range students {
+		if !have[s[0]] {
+			row := make([]string, width)
+			row[0], row[1] = s[0], s[1]
+			w.Write(row)
+		}
+	}
+	w.Flush()
+	return w.Error()
 }
 
 // writeAttempt writes one attempt's files, returning how many it has and
