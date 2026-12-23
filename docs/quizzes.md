@@ -61,6 +61,24 @@ LaTeX (`$x^2$`). Text is Markdown, so links to files and content by path
 rules are text2qti's: markers start at column 0 and continuation lines are
 indented to the text's start.
 
+Write comments as HTML comments, as elsewhere in Markdown: a line that
+starts with `<!--` begins one, and it runs to the first `-->`, on that line
+or a later one, with nothing after it. text2qti's own comments, a line
+starting with `%` and a `COMMENT` ... `END_COMMENT` block, are read too.
+
+```text
+<!-- Part 1. Flow analysis -->
+<!--
+1.  A question set aside for next term.
+____
+-->
+```
+
+Only a comment at the start of a line is left out of the quiz. One indented
+into a question's text is part of that text: it is sent to Canvas with it,
+unseen on the page but there in its source, so it is no place for a
+grader's notes.
+
 canvas-sync adds, as extensions text2qti does not read:
 
 | Extension | Syntax |

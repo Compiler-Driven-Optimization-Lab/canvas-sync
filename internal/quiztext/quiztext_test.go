@@ -264,10 +264,37 @@ func TestParseErrors(t *testing.T) {
 		"no such choice":    "Quiz title: x\n---\nanswer_points: {c: 1}\n---\n1.  q\n*a) a\nb)  b\n",
 		"settings at end":   "Quiz title: x\n1.  q\n____\n---\nscoring: partial\n---\n",
 		"unclosed settings": "Quiz title: x\n---\nscoring: partial\n1.  q\n____\n",
+		"unclosed comment":  "Quiz title: x\n<!-- note\n1.  q\n____\n",
+		"text after -->":    "Quiz title: x\n<!-- note --> 1.  q\n____\n",
 	} {
 		if _, err := Parse([]byte(src)); err == nil {
 			t.Errorf("%s: no error", name)
 		}
+	}
+}
+
+func TestComments(t *testing.T) {
+	q, err := Parse([]byte(`Quiz title: x
+<!-- a note -->
+<!---->
+<!--
+1.  not a question
+*a) a
+-->
+% a text2qti comment
+COMMENT
+2.  nor this
+END_COMMENT
+1.  q
+<!-- between a question and its answers -->
+*a) a
+b)  b
+`))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(q.Questions) != 1 || q.Questions[0].Text != "q" || len(q.Questions[0].Choices) != 2 {
+		t.Errorf("questions = %+v", q.Questions)
 	}
 }
 

@@ -25,6 +25,8 @@
 //     from the repository root, whose questions take the line's place
 //   - ```item blocks holding a New Quizzes item verbatim, for questions the
 //     format cannot express and for stimuli and bank entries
+//   - HTML comments (<!-- ... -->) that start a line, beside text2qti's
+//     % lines and COMMENT blocks
 package quiztext
 
 import (
@@ -343,6 +345,22 @@ func (p *parser) run(lines []string, first int) error {
 		switch {
 		case trimmed == "" || strings.HasPrefix(line, "%"):
 			i++
+			continue
+		case strings.HasPrefix(line, "<!--"):
+			// An HTML comment that starts a line, to the first --> on
+			// that line or a later one. An indented one is question text.
+			j, from := i, len("<!--")
+			for j < len(lines) && !strings.Contains(lines[j][from:], "-->") {
+				j, from = j+1, 0
+			}
+			if j == len(lines) {
+				return &lineError{num, errors.New("<!-- without -->")}
+			}
+			end := from + strings.Index(lines[j][from:], "-->") + len("-->")
+			if strings.TrimSpace(lines[j][end:]) != "" {
+				return &lineError{j + 1, errors.New("text after a comment's -->")}
+			}
+			i = j + 1
 			continue
 		case strings.TrimRight(line, " \t") == "COMMENT":
 			j := i + 1
